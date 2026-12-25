@@ -1,0 +1,13 @@
+# Godot 4.8 ignores
+.godot/
+.bin/
+build/
+*.translation
+*.import.tmp
+
+# Local OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+__pycache__/

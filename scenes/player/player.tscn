@@ -1,0 +1,51 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://scripts/player/player_controller.gd" id="1_player"]
+[ext_resource type="Script" path="res://scripts/player/bow_controller.gd" id="2_bow"]
+[ext_resource type="Script" path="res://scripts/player/hunter_animator.gd" id="3_anim"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_player"]
+radius = 0.34
+height = 1.78
+
+[node name="Player" type="CharacterBody3D" groups=["player"]]
+collision_layer = 2
+collision_mask = 1
+floor_max_angle = 0.872665
+script = ExtResource("1_player")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.89, 0)
+shape = SubResource("CapsuleShape3D_player")
+
+[node name="VisualRoot" type="Node3D" parent="."]
+
+[node name="CameraPivot" type="Node3D" parent="."]
+
+[node name="SpringArm3D" type="SpringArm3D" parent="CameraPivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.58, 1.62, 0)
+collision_mask = 1
+spring_length = 2.65
+margin = 0.18
+
+[node name="ThirdPersonCamTarget" type="Marker3D" parent="CameraPivot/SpringArm3D"]
+
+[node name="FirstPersonPivot" type="Node3D" parent="CameraPivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.64, 0)
+
+[node name="FirstPersonCamTarget" type="Marker3D" parent="CameraPivot/FirstPersonPivot"]
+
+[node name="FPBowAnchor" type="Node3D" parent="CameraPivot/FirstPersonPivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.21, -0.25, -0.44)
+
+[node name="MainCamera" type="Camera3D" parent="CameraPivot"]
+current = true
+fov = 72.0
+near = 0.04
+far = 650.0
+
+[node name="BowController" type="Node" parent="."]
+script = ExtResource("2_bow")
+
+[node name="HunterAnimator" type="Node" parent="."]
+script = ExtResource("3_anim")
