@@ -40,6 +40,10 @@ const BREATH_DRAIN_DURATION := 4.6
 const BREATH_RECHARGE_RATE := 0.32
 const BREATH_RECOVERY_THRESHOLD := 0.35
 
+# Lodge / World Interactable raycast (Layer 7 = bit 64)
+const INTERACT_RANGE := 3.3
+const INTERACT_LAYER_MASK := 64
+
 @onready var _collision_shape: CollisionShape3D = $CollisionShape3D
 @onready var _visual_root: Node3D = $VisualRoot
 @onready var _camera_pivot: Node3D = $CameraPivot
@@ -60,6 +64,8 @@ var is_aiming: bool = false
 var is_holding_breath: bool = false
 var breath_ratio: float = 1.0
 var breath_exhausted: bool = false
+var active_interactable: Node = null
+var current_interact_prompt: Dictionary = {}
 
 var _yaw: float = 0.0
 var _pitch: float = 0.0
@@ -72,6 +78,7 @@ var _sway_offset: Vector2 = Vector2.ZERO
 var _sway_spread: float = 0.0
 var _aim_ratio: float = 0.0
 var _cur_speed: float = 0.0
+var _release_kick: float = 0.0
 
 
 func _ready() -> void:
@@ -97,6 +104,7 @@ func _ready() -> void:
 		hunter_animator.quiver_socket,
 		_fp_bow_anchor
 	)
+	hunter_animator.set_bow_controller(bow_controller)
 	bow_controller.arrow_fired.connect(_on_arrow_fired)
 
 	_apply_camera_mode(is_first_person, true)
@@ -158,7 +166,10 @@ func _physics_process(delta: float) -> void:
 	_update_capsule_height(delta)
 	_update_camera_rig(delta)
 
-	# Animate 3P human skeleton & 1P bow anchor
+	# Check Layer 7 interactables in front of camera (hunting lodge racks, bed, quiver refill)
+	_update_interactable_raycast(input_enabled)
+
+	# Animate 3P human skeleton (with analytic 2-bone IK) & 1P bow anchor
 	hunter_animator.update_animation(
 		delta,
 		_cur_speed,
@@ -166,7 +177,7 @@ func _physics_process(delta: float) -> void:
 		is_crouched,
 		is_sprinting,
 		is_aiming,
-		_pitch + _sway_offset.y,
+		_pitch + _sway_offset.y + _release_kick,
 		int(bow_controller.state),
 		bow_controller.get_state_progress(),
 		bow_controller.draw_ratio,
@@ -187,6 +198,24 @@ func set_first_person(enabled: bool) -> void:
 func set_wind_vector(wind: Vector3) -> void:
 	if bow_controller != null:
 		bow_controller.wind_vector = wind
+
+
+func equip_bow(bow_id: String) -> void:
+	if bow_controller != null:
+		bow_controller.equip_bow(bow_id)
+
+
+func get_equipped_bow_id() -> String:
+	if bow_controller != null:
+		return bow_controller.current_bow_id
+	return "recurve"
+
+
+func refill_quiver() -> void:
+	if bow_controller != null:
+		bow_controller.refill_quiver()
+	breath_ratio = 1.0
+	breath_exhausted = false
 
 
 func get_movement_noise_profile() -> Dictionary:
@@ -243,6 +272,10 @@ func get_hud_state() -> Dictionary:
 		"wind_vec": bow_controller.wind_vector,
 		"sway_spread": _sway_spread,
 		"sway_offset": _sway_offset,
+		"interact_prompt": current_interact_prompt,
+		"bow_id": bow_controller.current_bow_id,
+		"bow_name": bow_controller.get_bow_short_name(),
+		"bow_display_name": bow_controller.get_bow_display_name(),
 	}
 
 
@@ -401,9 +434,10 @@ func _update_hold_breath_and_sway(delta: float, input_enabled: bool) -> void:
 	_aim_ratio = lerpf(_aim_ratio, target_aim_ratio, clampf(delta * 10.0, 0.0, 1.0))
 
 	if sway_active:
+		var bow_sway_mult := bow_controller.get_sway_multiplier() if bow_controller != null else 1.0
 		_sway_time += delta * (1.0 + bow_controller.draw_fatigue * 0.65)
-		var raw_spread := clampf(0.28 + bow_controller.draw_fatigue * 0.58 + clampf(_cur_speed / 3.5, 0.0, 1.0) * 0.30, 0.0, 1.0)
-		var base_amp := 0.011 + bow_controller.draw_fatigue * 0.016 + clampf(_cur_speed / 3.5, 0.0, 1.0) * 0.006
+		var raw_spread := clampf((0.28 + bow_controller.draw_fatigue * 0.58 + clampf(_cur_speed / 3.5, 0.0, 1.0) * 0.30) * bow_sway_mult, 0.0, 1.0)
+		var base_amp := (0.011 + bow_controller.draw_fatigue * 0.016 + clampf(_cur_speed / 3.5, 0.0, 1.0) * 0.006) * bow_sway_mult
 		if is_holding_breath:
 			base_amp *= 0.18
 			raw_spread *= 0.18
@@ -426,8 +460,13 @@ func _update_camera_rig(delta: float) -> void:
 	var eye_y := lerpf(EYE_HEIGHT_STAND, EYE_HEIGHT_CROUCH, crouch_t)
 	var tp_offset := TP_OFFSET_STAND.lerp(TP_OFFSET_CROUCH, crouch_t)
 
-	# Apply pitch + subtle Lissajous sway
-	var effective_pitch := clampf(_pitch + _sway_offset.y, PITCH_MIN, PITCH_MAX)
+	# Decay snappy release camera micro-kick rapidly
+	_release_kick = lerpf(_release_kick, 0.0, clampf(delta * 18.0, 0.0, 1.0))
+	if absf(_release_kick) < 0.0001:
+		_release_kick = 0.0
+
+	# Apply pitch + subtle Lissajous sway + snappy release micro-kick
+	var effective_pitch := clampf(_pitch + _sway_offset.y + _release_kick, PITCH_MIN, PITCH_MAX)
 	var sway_yaw := _sway_offset.x
 
 	# Third-person spring arm
@@ -501,9 +540,78 @@ func _is_gameplay_input_enabled() -> bool:
 
 
 func _on_arrow_fired(arrow: ArrowProjectile, _speed: float) -> void:
+	_release_kick = 0.015
 	if arrow != null and not arrow.hit_confirmed.is_connected(_on_arrow_hit_confirmed):
 		arrow.hit_confirmed.connect(_on_arrow_hit_confirmed)
 
 
 func _on_arrow_hit_confirmed(result: Dictionary) -> void:
 	arrow_hit_deer.emit(result)
+
+
+func _update_interactable_raycast(input_enabled: bool) -> void:
+	active_interactable = null
+	current_interact_prompt = {}
+
+	if _camera == null or not is_inside_tree():
+		return
+	var space_state := get_world_3d().direct_space_state
+	if space_state == null:
+		return
+
+	var cam_origin := _camera.global_position
+	var cam_forward := -_camera.global_transform.basis.z
+	var query := PhysicsRayQueryParameters3D.create(
+		cam_origin,
+		cam_origin + cam_forward * INTERACT_RANGE,
+		INTERACT_LAYER_MASK
+	)
+	query.collide_with_areas = true
+	query.collide_with_bodies = true
+	query.exclude = [get_rid()]
+
+	var hit := space_state.intersect_ray(query)
+	if hit.is_empty():
+		return
+
+	var collider: Object = hit.get("collider", null)
+	var target := _find_interactable_node(collider)
+	if target == null:
+		return
+
+	active_interactable = target
+	current_interact_prompt = _query_interact_prompt(target)
+
+	if input_enabled and Input.is_action_just_pressed("interact") and target.has_method("interact"):
+		target.call("interact", self)
+		if is_instance_valid(target):
+			current_interact_prompt = _query_interact_prompt(target)
+
+
+func _find_interactable_node(obj: Object) -> Node:
+	if not (obj is Node):
+		return null
+	var cur: Node = obj as Node
+	for _i in range(6):
+		if cur == null:
+			break
+		if cur.is_in_group("interactable") and cur.has_method("get_interact_prompt"):
+			return cur
+		cur = cur.get_parent()
+	return null
+
+
+func _query_interact_prompt(target: Node) -> Dictionary:
+	if target == null or not target.has_method("get_interact_prompt"):
+		return {}
+	# Support both get_interact_prompt() (0 args) and get_interact_prompt(player) (1 arg)
+	var expects_arg := false
+	for m in target.get_method_list():
+		if str(m.get("name", "")) == "get_interact_prompt":
+			var args: Array = m.get("args", [])
+			expects_arg = args.size() >= 1
+			break
+	var res: Variant = target.call("get_interact_prompt", self) if expects_arg else target.call("get_interact_prompt")
+	if res is Dictionary:
+		return res as Dictionary
+	return {}

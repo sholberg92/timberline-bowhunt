@@ -1,5 +1,6 @@
 extends CanvasLayer
-## In-game Pause Menu overlay (Layer 20, PROCESS_MODE_ALWAYS) with embedded Controls & Graphics panels.
+## Minimalist In-Game Pause Overlay (Layer 20, PROCESS_MODE_ALWAYS):
+## Sleek dimmed atmospheric scrim + clean centered floating column (no bulky card clutter).
 
 const CONTROLS_SCENE: PackedScene = preload("res://scenes/ui/controls_menu.tscn")
 const GRAPHICS_SCENE: PackedScene = preload("res://scenes/ui/graphics_menu.tscn")
@@ -24,7 +25,7 @@ func _build_ui() -> void:
 	_root_overlay = ColorRect.new()
 	_root_overlay.name = "PauseOverlay"
 	_root_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_root_overlay.color = Color(0.03, 0.05, 0.04, 0.72)
+	_root_overlay.color = Color(0.025, 0.04, 0.032, 0.72)
 	_root_overlay.theme = TimberUITheme.build_theme()
 	_root_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(_root_overlay)
@@ -34,64 +35,71 @@ func _build_ui() -> void:
 	_root_overlay.add_child(center)
 	_pause_card = center
 
-	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(390, 0)
-	panel.add_theme_stylebox_override(
-		"panel",
-		TimberUITheme.make_panel_style(TimberUITheme.PANEL_BG_DARK, TimberUITheme.BORDER_MOSS_BRIGHT, 1, 8, 30, 26)
-	)
-	center.add_child(panel)
-
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 12)
-	panel.add_child(vbox)
+	vbox.custom_minimum_size = Vector2(280, 0)
+	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	vbox.add_theme_constant_override("separation", 10)
+	center.add_child(vbox)
 
 	var title := Label.new()
-	title.text = "HUNT PAUSED"
+	title.text = "P A U S E D"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_size_override("font_size", 28)
-	title.add_theme_color_override("font_color", TimberUITheme.ACCENT_AMBER)
+	title.add_theme_color_override("font_color", TimberUITheme.TEXT_IVORY)
+	TimberUITheme.apply_drop_shadow(title, 0.70)
 	vbox.add_child(title)
 
-	var sub := Label.new()
-	sub.text = "The forest waits in stillness."
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.add_theme_font_size_override("font_size", 14)
-	sub.add_theme_color_override("font_color", TimberUITheme.TEXT_MUTED)
-	vbox.add_child(sub)
+	var rule_wrap := CenterContainer.new()
+	vbox.add_child(rule_wrap)
+	var rule := ColorRect.new()
+	rule.custom_minimum_size = Vector2(96, 1.5)
+	rule.color = TimberUITheme.ACCENT_AMBER
+	rule_wrap.add_child(rule)
 
-	vbox.add_child(HSeparator.new())
+	var top_gap := Control.new()
+	top_gap.custom_minimum_size = Vector2(0, 12)
+	vbox.add_child(top_gap)
 
 	var resume_btn := Button.new()
 	resume_btn.text = "Resume Hunt"
-	resume_btn.custom_minimum_size = Vector2(0, 46)
-	TimberUITheme.style_primary_button(resume_btn)
+	resume_btn.custom_minimum_size = Vector2(280, 44)
+	TimberUITheme.style_floating_nav_button(resume_btn, true, true)
 	resume_btn.pressed.connect(func() -> void: set_paused(false))
 	vbox.add_child(resume_btn)
 
 	var controls_btn := Button.new()
 	controls_btn.text = "Controls"
-	controls_btn.custom_minimum_size = Vector2(0, 42)
+	controls_btn.custom_minimum_size = Vector2(280, 40)
+	TimberUITheme.style_floating_nav_button(controls_btn, false, true)
 	controls_btn.pressed.connect(_open_controls)
 	vbox.add_child(controls_btn)
 
 	var graphics_btn := Button.new()
 	graphics_btn.text = "Graphics"
-	graphics_btn.custom_minimum_size = Vector2(0, 42)
+	graphics_btn.custom_minimum_size = Vector2(280, 40)
+	TimberUITheme.style_floating_nav_button(graphics_btn, false, true)
 	graphics_btn.pressed.connect(_open_graphics)
 	vbox.add_child(graphics_btn)
 
-	vbox.add_child(HSeparator.new())
+	var mid_gap := Control.new()
+	mid_gap.custom_minimum_size = Vector2(0, 4)
+	vbox.add_child(mid_gap)
+	vbox.add_child(TimberUITheme.make_hairline_divider(0.18))
+	var mid_gap2 := Control.new()
+	mid_gap2.custom_minimum_size = Vector2(0, 4)
+	vbox.add_child(mid_gap2)
 
 	var restart_btn := Button.new()
 	restart_btn.text = "Restart Hunt"
-	restart_btn.custom_minimum_size = Vector2(0, 42)
+	restart_btn.custom_minimum_size = Vector2(280, 40)
+	TimberUITheme.style_floating_nav_button(restart_btn, false, true)
 	restart_btn.pressed.connect(_on_restart_hunt)
 	vbox.add_child(restart_btn)
 
 	var menu_btn := Button.new()
 	menu_btn.text = "Main Menu"
-	menu_btn.custom_minimum_size = Vector2(0, 42)
+	menu_btn.custom_minimum_size = Vector2(280, 40)
+	TimberUITheme.style_floating_nav_button(menu_btn, false, true)
 	menu_btn.pressed.connect(_on_main_menu)
 	vbox.add_child(menu_btn)
 

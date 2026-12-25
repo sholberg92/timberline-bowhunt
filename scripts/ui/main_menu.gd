@@ -1,6 +1,6 @@
 extends Node3D
 ## Main Menu for Timberline: Bowhunt featuring a live 3D golden-hour forest diorama backdrop,
-## left-aligned timber UI panel, and embedded Controls / Graphics overlays.
+## borderless floating left-aligned typography & navigation, and embedded Controls / Graphics overlays.
 
 const CONTROLS_SCENE: PackedScene = preload("res://scenes/ui/controls_menu.tscn")
 const GRAPHICS_SCENE: PackedScene = preload("res://scenes/ui/graphics_menu.tscn")
@@ -15,9 +15,12 @@ var _cam_base_rot := Vector3(deg_to_rad(-4.5), deg_to_rad(6.0), 0.0)
 var _time: float = 0.0
 
 var _main_panel: Control
+var _left_col: Control
 var _overlay_backdrop: ColorRect
 var _controls_menu: Control
 var _graphics_menu: Control
+var _entrance_elapsed: float = 0.0
+const ENTRANCE_DURATION: float = 0.72
 
 
 func _ready() -> void:
@@ -47,6 +50,13 @@ func _process(delta: float) -> void:
 			cos(_time * 0.16) * 0.025,
 			sin(_time * 0.18) * 0.004
 		)
+
+	# Smooth floating entrance fade (preserve MarginContainer's 84px left inset!)
+	if _entrance_elapsed < ENTRANCE_DURATION and _main_panel:
+		_entrance_elapsed = minf(ENTRANCE_DURATION, _entrance_elapsed + delta)
+		var t := smoothstep(0.0, 1.0, _entrance_elapsed / ENTRANCE_DURATION)
+		_main_panel.modulate.a = t
+		_main_panel.position.x = lerpf(-18.0, 0.0, t)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -191,7 +201,6 @@ func _build_forest_diorama() -> void:
 		var dist := rng.randf_range(9.5, 58.0)
 		var px := cos(angle) * dist
 		var pz := sin(angle) * dist - 14.0
-		# Keep a scenic clearing open right in front of the camera toward the sun
 		if absf(px - 2.2) < 5.5 and pz > -24.0 and pz < 10.5:
 			continue
 		if pz > 12.0:
@@ -271,7 +280,6 @@ func _build_forest_diorama() -> void:
 
 func _sample_terrain_height(x: float, z: float) -> float:
 	var h := sin(x * 0.065) * 0.85 + cos(z * 0.055) * 0.95 + sin((x + z) * 0.032) * 1.15
-	# Gently lift edges into a natural bowl
 	var r := Vector2(x, z + 10.0).length()
 	if r > 22.0:
 		h += (r - 22.0) * 0.08
@@ -352,14 +360,14 @@ func _build_menu_ui() -> void:
 	root.theme = TimberUITheme.build_theme()
 	canvas.add_child(root)
 
-	# --- Atmospheric Left-to-Right Gradient Scrim ---
+	# --- Subtle Left-Side Horizontal Gradient Scrim (lets the golden-hour forest breathe!) ---
 	var grad := Gradient.new()
 	grad.colors = PackedColorArray([
-		Color(0.03, 0.05, 0.04, 0.88),
-		Color(0.04, 0.06, 0.05, 0.58),
-		Color(0.04, 0.06, 0.05, 0.0),
+		Color(0.025, 0.04, 0.032, 0.84),
+		Color(0.03, 0.048, 0.038, 0.48),
+		Color(0.03, 0.048, 0.038, 0.0),
 	])
-	grad.offsets = PackedFloat32Array([0.0, 0.38, 0.78])
+	grad.offsets = PackedFloat32Array([0.0, 0.34, 0.66])
 	var grad_tex := GradientTexture2D.new()
 	grad_tex.gradient = grad
 	grad_tex.fill_from = Vector2(0.0, 0.5)
@@ -375,118 +383,121 @@ func _build_menu_ui() -> void:
 	scrim.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(scrim)
 
-	# --- Left-Aligned Title & Navigation Container ---
+	# --- Floating Left-Aligned Typography & Minimalist Navigation Stack (NO enclosing card box) ---
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 78)
+	margin.add_theme_constant_override("margin_left", 84)
 	margin.add_theme_constant_override("margin_top", 64)
-	margin.add_theme_constant_override("margin_bottom", 46)
+	margin.add_theme_constant_override("margin_bottom", 40)
 	margin.add_theme_constant_override("margin_right", 64)
+	margin.modulate.a = 0.0
 	root.add_child(margin)
 	_main_panel = margin
 
 	var left_col := VBoxContainer.new()
 	left_col.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	left_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	left_col.custom_minimum_size = Vector2(410, 0)
+	left_col.custom_minimum_size = Vector2(340, 0)
+	left_col.add_theme_constant_override("separation", 6)
 	margin.add_child(left_col)
+	_left_col = left_col
 
 	var top_spacer := Control.new()
 	top_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	top_spacer.size_flags_stretch_ratio = 0.55
+	top_spacer.size_flags_stretch_ratio = 0.72
 	left_col.add_child(top_spacer)
-
-	# Title Panel
-	var title_card := PanelContainer.new()
-	title_card.add_theme_stylebox_override(
-		"panel",
-		TimberUITheme.make_panel_style(Color(0.06, 0.09, 0.07, 0.80), TimberUITheme.BORDER_MOSS, 1, 8, 30, 28)
-	)
-	left_col.add_child(title_card)
-
-	var card_vbox := VBoxContainer.new()
-	card_vbox.add_theme_constant_override("separation", 10)
-	title_card.add_child(card_vbox)
 
 	var eyebrow := Label.new()
 	eyebrow.text = "PACIFIC NORTHWEST ARCHERY"
-	eyebrow.add_theme_font_size_override("font_size", 12)
-	eyebrow.add_theme_color_override("font_color", TimberUITheme.TEXT_MUTED)
-	card_vbox.add_child(eyebrow)
+	eyebrow.add_theme_font_size_override("font_size", 11)
+	eyebrow.add_theme_color_override("font_color", Color(0.76, 0.80, 0.73, 0.82))
+	TimberUITheme.apply_drop_shadow(eyebrow, 0.65)
+	left_col.add_child(eyebrow)
 
 	var title_lbl := Label.new()
 	title_lbl.text = "TIMBERLINE"
-	title_lbl.add_theme_font_size_override("font_size", 52)
+	title_lbl.add_theme_font_size_override("font_size", 56)
 	title_lbl.add_theme_color_override("font_color", TimberUITheme.TEXT_IVORY)
-	card_vbox.add_child(title_lbl)
+	TimberUITheme.apply_drop_shadow(title_lbl, 0.72)
+	left_col.add_child(title_lbl)
 
+	var rule_wrap := HBoxContainer.new()
+	left_col.add_child(rule_wrap)
 	var accent_bar := ColorRect.new()
-	accent_bar.custom_minimum_size = Vector2(0, 2)
+	accent_bar.custom_minimum_size = Vector2(138, 2)
 	accent_bar.color = TimberUITheme.ACCENT_AMBER
-	card_vbox.add_child(accent_bar)
+	rule_wrap.add_child(accent_bar)
 
 	var subtitle_lbl := Label.new()
 	subtitle_lbl.text = "B O W H U N T"
-	subtitle_lbl.add_theme_font_size_override("font_size", 22)
+	subtitle_lbl.add_theme_font_size_override("font_size", 20)
 	subtitle_lbl.add_theme_color_override("font_color", TimberUITheme.ACCENT_AMBER)
-	card_vbox.add_child(subtitle_lbl)
+	TimberUITheme.apply_drop_shadow(subtitle_lbl, 0.65)
+	left_col.add_child(subtitle_lbl)
 
 	var tagline := Label.new()
 	tagline.text = "Patience. Breath. True Flight."
-	tagline.add_theme_font_size_override("font_size", 15)
-	tagline.add_theme_color_override("font_color", TimberUITheme.TEXT_MUTED)
-	card_vbox.add_child(tagline)
+	tagline.add_theme_font_size_override("font_size", 14)
+	tagline.add_theme_color_override("font_color", Color(0.78, 0.80, 0.75, 0.78))
+	TimberUITheme.apply_drop_shadow(tagline, 0.60)
+	left_col.add_child(tagline)
 
 	var gap := Control.new()
-	gap.custom_minimum_size = Vector2(0, 14)
-	card_vbox.add_child(gap)
+	gap.custom_minimum_size = Vector2(0, 26)
+	left_col.add_child(gap)
 
-	# Action Buttons
+	# Minimalist Left-Aligned Navigation Buttons
 	var btn_stack := VBoxContainer.new()
-	btn_stack.add_theme_constant_override("separation", 11)
-	card_vbox.add_child(btn_stack)
+	btn_stack.custom_minimum_size = Vector2(274, 0)
+	btn_stack.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	btn_stack.add_theme_constant_override("separation", 8)
+	left_col.add_child(btn_stack)
 
 	var play_btn := Button.new()
 	play_btn.text = "Enter the Woods"
-	play_btn.custom_minimum_size = Vector2(0, 48)
-	play_btn.add_theme_font_size_override("font_size", 18)
-	TimberUITheme.style_primary_button(play_btn)
+	play_btn.custom_minimum_size = Vector2(274, 46)
+	play_btn.add_theme_font_size_override("font_size", 17)
+	TimberUITheme.style_floating_nav_button(play_btn, true, false)
 	play_btn.pressed.connect(_on_enter_woods)
 	btn_stack.add_child(play_btn)
 
 	var controls_btn := Button.new()
 	controls_btn.text = "Controls"
-	controls_btn.custom_minimum_size = Vector2(0, 42)
+	controls_btn.custom_minimum_size = Vector2(274, 40)
+	TimberUITheme.style_floating_nav_button(controls_btn, false, false)
 	controls_btn.pressed.connect(_on_open_controls)
 	btn_stack.add_child(controls_btn)
 
 	var graphics_btn := Button.new()
 	graphics_btn.text = "Graphics"
-	graphics_btn.custom_minimum_size = Vector2(0, 42)
+	graphics_btn.custom_minimum_size = Vector2(274, 40)
+	TimberUITheme.style_floating_nav_button(graphics_btn, false, false)
 	graphics_btn.pressed.connect(_on_open_graphics)
 	btn_stack.add_child(graphics_btn)
 
 	var quit_btn := Button.new()
 	quit_btn.text = "Quit"
-	quit_btn.custom_minimum_size = Vector2(0, 42)
+	quit_btn.custom_minimum_size = Vector2(274, 40)
+	TimberUITheme.style_floating_nav_button(quit_btn, false, false)
 	quit_btn.pressed.connect(_on_quit)
 	btn_stack.add_child(quit_btn)
 
 	var bot_spacer := Control.new()
 	bot_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	bot_spacer.size_flags_stretch_ratio = 0.85
+	bot_spacer.size_flags_stretch_ratio = 1.0
 	left_col.add_child(bot_spacer)
 
 	var footer := Label.new()
-	footer.text = "TIMBERLINE: BOWHUNT  •  HEADPHONES RECOMMENDED FOR FOREST ACOUSTICS"
-	footer.add_theme_font_size_override("font_size", 12)
-	footer.add_theme_color_override("font_color", TimberUITheme.TEXT_DIM)
+	footer.text = "Headphones recommended"
+	footer.add_theme_font_size_override("font_size", 11)
+	footer.add_theme_color_override("font_color", Color(0.66, 0.70, 0.64, 0.56))
+	TimberUITheme.apply_drop_shadow(footer, 0.50)
 	left_col.add_child(footer)
 
 	# --- Sub-Menu Overlay Backdrop ---
 	_overlay_backdrop = ColorRect.new()
 	_overlay_backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_overlay_backdrop.color = Color(0.03, 0.05, 0.04, 0.62)
+	_overlay_backdrop.color = Color(0.025, 0.04, 0.032, 0.68)
 	_overlay_backdrop.visible = false
 	root.add_child(_overlay_backdrop)
 

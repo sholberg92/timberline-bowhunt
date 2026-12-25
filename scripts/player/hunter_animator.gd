@@ -1,8 +1,9 @@
 class_name HunterAnimator
 extends Node
 ## Procedural skeletal animator for the rigged human archer (archer_human.glb or
-## articulated Skeleton3D fallback), handling lower-body locomotion, crouch,
-## full 10-state upper-body archery choreography, and 1P head/bow rig alignment.
+## articulated Skeleton3D fallback), powered by a true analytic Law-of-Cosines
+## 2-bone IK solver for both arms, tightened lower-body locomotion & crouch stance,
+## full 10-state upper-body archery choreography, and per-bow 1P sight alignment.
 
 const ARCHER_MODEL_PATH := "res://assets/models/hunter/archer_human.glb"
 
@@ -19,6 +20,8 @@ var model_root: Node3D
 var hand_l_socket: Node3D
 var hand_r_socket: Node3D
 var quiver_socket: Node3D
+
+var _bow_controller: BowController = null
 
 var _bone_idx: Dictionary = {}
 var _bone_local_rest_q: Dictionary = {}
@@ -39,8 +42,13 @@ var _walk_cycle: float = 0.0
 var _breath_time: float = 0.0
 var _crouch_blend: float = 0.0
 var _hips_offset_y: float = 0.0
-var _fp_bow_pos_cur: Vector3 = Vector3(-0.22, -0.24, -0.44)
-var _fp_bow_rot_cur: Vector3 = Vector3(10.0, 14.0, -22.0)
+var _hips_offset_x: float = 0.0
+var _ik_weight_l: float = 0.0
+var _ik_weight_r: float = 0.0
+var _last_release_start_skel: Vector3 = Vector3(0.06, 1.56, -0.04)
+
+var _fp_bow_pos_cur: Vector3 = Vector3(-0.20, -0.24, -0.44)
+var _fp_bow_rot_cur: Vector3 = Vector3(8.0, 12.0, -20.0)
 
 
 func setup(visual_root: Node3D) -> void:
@@ -66,6 +74,10 @@ func setup(visual_root: Node3D) -> void:
 	_cache_skeleton_rest_data()
 	_collect_head_meshes(model_root)
 	_create_attachment_sockets()
+
+
+func set_bow_controller(bc: BowController) -> void:
+	_bow_controller = bc
 
 
 func set_first_person_mode(is_fp: bool) -> void:
@@ -102,34 +114,19 @@ func update_animation(
 	fp_bow_anchor: Node3D
 ) -> void:
 	_breath_time += delta
-	_crouch_blend = lerpf(_crouch_blend, 1.0 if is_crouched else 0.0, clampf(delta * 9.0, 0.0, 1.0))
+	_crouch_blend = lerpf(_crouch_blend, 1.0 if is_crouched else 0.0, clampf(delta * 9.5, 0.0, 1.0))
 
 	if horizontal_speed > 0.12 and is_grounded:
-		var freq := 2.4 + horizontal_speed * 1.42
+		var freq := 2.5 + horizontal_speed * 1.44
 		if is_crouched:
-			freq *= 0.85
+			freq *= 0.86
 		_walk_cycle = fmod(_walk_cycle + delta * freq, TAU)
 	else:
-		# Smoothly return gait phase toward neutral
-		_walk_cycle = lerp_angle(_walk_cycle, 0.0, clampf(delta * 5.0, 0.0, 1.0))
+		_walk_cycle = lerp_angle(_walk_cycle, 0.0, clampf(delta * 6.0, 0.0, 1.0))
 
 	var move_factor := clampf(horizontal_speed / 3.8, 0.0, 1.35)
 	if not is_grounded:
 		move_factor *= 0.25
-
-	if skeleton != null:
-		_animate_lower_body(delta, move_factor, is_sprinting, is_grounded)
-		_animate_upper_body(
-			delta,
-			move_factor,
-			is_aiming,
-			aim_pitch,
-			bow_state,
-			bow_state_progress,
-			draw_ratio,
-			draw_fatigue,
-			is_holding_breath
-		)
 
 	if fp_bow_anchor != null:
 		_update_fp_bow_anchor(
@@ -144,58 +141,102 @@ func update_animation(
 			is_holding_breath
 		)
 
+	if skeleton != null:
+		_animate_lower_body(delta, move_factor, is_sprinting, is_grounded, bow_state, draw_ratio)
+		_animate_upper_body_and_ik(
+			delta,
+			move_factor,
+			is_aiming,
+			aim_pitch,
+			bow_state,
+			bow_state_progress,
+			draw_ratio,
+			draw_fatigue,
+			is_holding_breath
+		)
 
-func _animate_lower_body(delta: float, move_factor: float, is_sprinting: bool, is_grounded: bool) -> void:
-	var stride_amp := lerpf(0.0, 0.56 if is_sprinting else 0.42, clampf(move_factor, 0.0, 1.25))
-	stride_amp *= lerpf(1.0, 0.72, _crouch_blend)
+
+# ==============================================================================
+# Lower-Body Locomotion (Foot-Plant Phase, Weight Shift, Clean Crouch Stance)
+# ==============================================================================
+
+func _animate_lower_body(
+	delta: float,
+	move_factor: float,
+	is_sprinting: bool,
+	is_grounded: bool,
+	bow_state: int,
+	draw_ratio: float
+) -> void:
+	var move_w := clampf(move_factor, 0.0, 1.0)
+	var stride_amp := lerpf(0.0, 0.58 if is_sprinting else 0.42, clampf(move_factor, 0.0, 1.25))
+	stride_amp *= lerpf(1.0, 0.70, _crouch_blend)
 
 	var s := sin(_walk_cycle)
 	var c := cos(_walk_cycle)
 
-	# Pelvic bob & crouch drop
-	var bob := absf(s) * 0.035 * clampf(move_factor, 0.0, 1.0)
+	# Asymmetric foot-plant gait: firmer heel-strike & smooth stride lift
+	var bob := pow(absf(s), 1.35) * 0.032 * move_w
 	var target_hips_y := -0.34 * _crouch_blend + bob
-	_hips_offset_y = lerpf(_hips_offset_y, target_hips_y, clampf(delta * 12.0, 0.0, 1.0))
+	var target_hips_x := -s * 0.022 * move_w * lerpf(1.0, 0.35, draw_ratio)
+	_hips_offset_y = lerpf(_hips_offset_y, target_hips_y, clampf(delta * 13.0, 0.0, 1.0))
+	_hips_offset_x = lerpf(_hips_offset_x, target_hips_x, clampf(delta * 12.0, 0.0, 1.0))
 
 	if _bone_idx.has("Hips"):
 		var h_idx: int = _bone_idx["Hips"]
 		var rest_p: Vector3 = _bone_rest_pos["Hips"]
-		skeleton.set_bone_pose_position(h_idx, rest_p + Vector3(0.0, _hips_offset_y, 0.0))
+		skeleton.set_bone_pose_position(h_idx, rest_p + Vector3(_hips_offset_x, _hips_offset_y, 0.0))
 
-	var hip_yaw := s * 0.08 * clampf(move_factor, 0.0, 1.0)
-	var hip_pitch := -0.18 * _crouch_blend
-	_pose_bone_euler("Hips", Vector3(hip_pitch, hip_yaw, 0.0), delta, 14.0)
+	# Subtle stance opening when drawing/holding (hips turn ~10 deg to support archery stance)
+	var archery_hip_yaw := 0.0
+	if bow_state == BowController.BowState.DRAWING or bow_state == BowController.BowState.HOLDING:
+		archery_hip_yaw = -0.14 * draw_ratio
+	elif bow_state == BowController.BowState.READY_NOCKED:
+		archery_hip_yaw = -0.06
 
-	# Thighs: positive X swings leg forward (-Z), negative X swings backward (+Z)
-	var crouch_thigh := 0.58 * _crouch_blend
-	var crouch_shin := -1.08 * _crouch_blend
-	var crouch_foot := 0.46 * _crouch_blend
+	var hip_yaw := s * 0.085 * move_w + archery_hip_yaw
+	var hip_pitch := -0.16 * _crouch_blend
+	var hip_roll := s * 0.042 * move_w * lerpf(1.0, 0.25, draw_ratio)
+	_pose_bone_euler("Hips", Vector3(hip_pitch, hip_yaw, hip_roll), delta, 14.0)
 
-	var jump_bend := 0.0 if is_grounded else 0.35
+	# Athletic crouch stance with outward knee splay so thighs never clip
+	var crouch_thigh := 0.62 * _crouch_blend
+	var crouch_shin := -1.14 * _crouch_blend
+	var crouch_foot := 0.48 * _crouch_blend
+	var crouch_splay := 0.11 * _crouch_blend
+
+	var jump_bend := 0.0 if is_grounded else 0.36
 
 	var thigh_l := crouch_thigh + s * stride_amp + jump_bend
 	var thigh_r := crouch_thigh - s * stride_amp + jump_bend * 0.6
 
-	# Knee bends cleanly during swing-through phase (negative X bends backward)
-	var knee_swing_l := maxf(0.0, -c) * 0.68 * clampf(move_factor, 0.0, 1.2)
-	var knee_swing_r := maxf(0.0, c) * 0.68 * clampf(move_factor, 0.0, 1.2)
+	# Distinct swing-phase knee flex vs stable stance-phase plant
+	var swing_l := pow(maxf(0.0, -c), 0.85) * 0.72 * clampf(move_factor, 0.0, 1.2)
+	var swing_r := pow(maxf(0.0, c), 0.85) * 0.72 * clampf(move_factor, 0.0, 1.2)
+	var plant_absorb_l := maxf(0.0, s) * 0.12 * move_w
+	var plant_absorb_r := maxf(0.0, -s) * 0.12 * move_w
 
-	var shin_l := crouch_shin - knee_swing_l - jump_bend * 1.4
-	var shin_r := crouch_shin - knee_swing_r - jump_bend * 1.1
+	var shin_l := crouch_shin - swing_l - plant_absorb_l - jump_bend * 1.35
+	var shin_r := crouch_shin - swing_r - plant_absorb_r - jump_bend * 1.10
 
-	var foot_l := crouch_foot + maxf(0.0, s) * 0.16 * clampf(move_factor, 0.0, 1.0)
-	var foot_r := crouch_foot + maxf(0.0, -s) * 0.16 * clampf(move_factor, 0.0, 1.0)
+	# Heel-strike dorsiflexion & push-off plantarflexion
+	var foot_l := crouch_foot + maxf(0.0, s) * 0.20 * move_w - maxf(0.0, -s) * 0.14 * move_w
+	var foot_r := crouch_foot + maxf(0.0, -s) * 0.20 * move_w - maxf(0.0, s) * 0.14 * move_w
 
-	_pose_bone_euler("Thigh.L", Vector3(thigh_l, 0.0, 0.0), delta, 16.0)
+	_pose_bone_euler("Thigh.L", Vector3(thigh_l, crouch_splay, -crouch_splay * 0.7), delta, 16.0)
 	_pose_bone_euler("Shin.L", Vector3(shin_l, 0.0, 0.0), delta, 16.0)
 	_pose_bone_euler("Foot.L", Vector3(foot_l, 0.0, 0.0), delta, 16.0)
 
-	_pose_bone_euler("Thigh.R", Vector3(thigh_r, 0.0, 0.0), delta, 16.0)
+	_pose_bone_euler("Thigh.R", Vector3(thigh_r, -crouch_splay, crouch_splay * 0.7), delta, 16.0)
 	_pose_bone_euler("Shin.R", Vector3(shin_r, 0.0, 0.0), delta, 16.0)
 	_pose_bone_euler("Foot.R", Vector3(foot_r, 0.0, 0.0), delta, 16.0)
 
 
-func _animate_upper_body(
+# ==============================================================================
+# Upper-Body Choreography + Analytic 2-Bone IK Solver (Left & Right Arms)
+# ==============================================================================
+
+func _animate_upper_body_and_ik(
 	delta: float,
 	move_factor: float,
 	is_aiming: bool,
@@ -206,141 +247,396 @@ func _animate_upper_body(
 	draw_fatigue: float,
 	is_holding_breath: bool
 ) -> void:
-	var breath_amp := 0.008 if is_holding_breath else 0.024
+	var move_w := clampf(move_factor, 0.0, 1.0)
+	var breath_amp := 0.007 if is_holding_breath else 0.022
 	var breath := sin(_breath_time * 2.1) * breath_amp
 	var tremor := 0.0
 	if draw_fatigue > 0.05:
-		tremor = (sin(_breath_time * 29.0) + cos(_breath_time * 41.0)) * 0.012 * draw_fatigue
+		tremor = (sin(_breath_time * 29.0) + cos(_breath_time * 41.0)) * 0.009 * draw_fatigue
 
 	# Sideways archer stance twist increases smoothly as we ready/draw
 	var stance_twist := 0.0
 	match bow_state:
 		BowController.BowState.READY_NOCKED:
-			stance_twist = 0.28 if is_aiming else 0.16
+			stance_twist = 0.28 if is_aiming else 0.18
 		BowController.BowState.DRAWING:
-			stance_twist = lerpf(0.24, 0.56, draw_ratio)
+			stance_twist = lerpf(0.24, 0.54, draw_ratio)
 		BowController.BowState.HOLDING:
-			stance_twist = 0.56
+			stance_twist = 0.54
 		BowController.BowState.RELEASING, BowController.BowState.FOLLOW_THROUGH:
 			stance_twist = 0.44
 		BowController.BowState.LET_DOWN:
-			stance_twist = lerpf(0.18, 0.56, draw_ratio)
-		BowController.BowState.REACH_QUIVER, BowController.BowState.PULL_ARROW, BowController.BowState.NOCK_ARROW:
-			stance_twist = 0.12
+			stance_twist = lerpf(0.20, 0.54, draw_ratio)
+		BowController.BowState.REACH_QUIVER, BowController.BowState.PULL_ARROW:
+			stance_twist = 0.14
+		BowController.BowState.NOCK_ARROW:
+			stance_twist = 0.18
 
 	# Pitch distribution along spine -> chest -> neck -> head so archer aims uphill/downhill
 	var clamped_pitch := clampf(aim_pitch, -1.15, 1.15)
 	var crouch_lean := -0.22 * _crouch_blend
-	var counter_sway := -sin(_walk_cycle) * 0.05 * clampf(move_factor, 0.0, 1.0)
+	var walk_damp := lerpf(1.0, 0.22, clampf(draw_ratio * 1.2 + (0.6 if is_aiming else 0.0), 0.0, 1.0))
+	var counter_sway := -sin(_walk_cycle) * 0.055 * move_w * walk_damp
+	var weight_roll := -sin(_walk_cycle) * 0.032 * move_w * walk_damp
 
-	_pose_bone_euler("Spine", Vector3(crouch_lean + clamped_pitch * 0.22 + breath * 0.5, -stance_twist * 0.45 + counter_sway, 0.0), delta, 12.0)
-	_pose_bone_euler("Spine1", Vector3(clamped_pitch * 0.24 + breath * 0.7, -stance_twist * 0.35, 0.0), delta, 12.0)
-	_pose_bone_euler("Chest", Vector3(clamped_pitch * 0.26 + breath, -stance_twist * 0.25, 0.0), delta, 12.0)
-	# Counter-rotate neck & head back toward target so archer looks directly down the arrow!
-	_pose_bone_euler("Neck", Vector3(clamped_pitch * 0.14, stance_twist * 0.45, 0.0), delta, 14.0)
-	_pose_bone_euler("Head", Vector3(clamped_pitch * 0.14, stance_twist * 0.55, 0.0), delta, 16.0)
+	_pose_bone_euler("Spine", Vector3(crouch_lean + clamped_pitch * 0.22 + breath * 0.5, -stance_twist * 0.42 + counter_sway, weight_roll), delta, 13.0)
+	_pose_bone_euler("Spine1", Vector3(clamped_pitch * 0.24 + breath * 0.7, -stance_twist * 0.34, weight_roll * 0.5), delta, 13.0)
+	_pose_bone_euler("Chest", Vector3(clamped_pitch * 0.26 + breath, -stance_twist * 0.24, -weight_roll * 0.4), delta, 13.0)
+	# Counter-rotate neck & head back toward target so archer sights straight down the arrow!
+	_pose_bone_euler("Neck", Vector3(clamped_pitch * 0.14, stance_twist * 0.46, 0.0), delta, 15.0)
+	_pose_bone_euler("Head", Vector3(clamped_pitch * 0.14, stance_twist * 0.54, 0.0), delta, 17.0)
 
-	# --- LEFT ARM (Bow Arm) ---
-	# Target angles expressed relative to arms-down rest pose (+X = swing forward, -Z = abduct left)
+	# --- Clavicle / Shoulder Posture & Base FK Arm Poses (for Idle & smooth IK blending) ---
+	var swing_r := sin(_walk_cycle) * 0.30 * move_w
 	var sh_l := Vector3.ZERO
-	var ua_l := Vector3(0.32, 0.08, -0.14)
-	var fa_l := Vector3(0.45, 0.22, 0.0)
-	var ha_l := Vector3(0.0, 0.0, 0.0)
-
-	# --- RIGHT ARM (Draw / Quiver Arm) ---
-	# Target angles expressed relative to arms-down rest pose (+X = swing forward, +Z = abduct right)
-	var swing_r := sin(_walk_cycle) * 0.28 * clampf(move_factor, 0.0, 1.0)
 	var sh_r := Vector3.ZERO
+	var ua_l := Vector3(0.36 - swing_r * 0.28, 0.10, -0.16)
+	var fa_l := Vector3(0.48, 0.18, 0.0)
+	var ha_l := Vector3.ZERO
+
 	var ua_r := Vector3(swing_r + 0.08, 0.0, 0.14)
 	var fa_r := Vector3(0.28 + maxf(0.0, swing_r) * 0.35, -0.08, 0.0)
 	var ha_r := Vector3.ZERO
 
 	match bow_state:
-		BowController.BowState.IDLE:
-			# Relaxed hunter carry: left arm slightly forward holding bow vertically
-			ua_l = Vector3(0.38 - swing_r * 0.3, 0.10, -0.16)
-			fa_l = Vector3(0.48, 0.18, 0.0)
-			if is_aiming:
-				ua_l = Vector3(1.18, 0.18, -0.12)
-				fa_l = Vector3(0.26, 0.14, 0.0)
-
 		BowController.BowState.REACH_QUIVER:
-			# Left bow arm cants bow slightly across chest
-			ua_l = Vector3(0.75, 0.38, -0.20)
-			fa_l = Vector3(0.55, 0.28, -0.25)
-			# Right arm reaches UP and BACK over right shoulder toward quiver mouth!
-			var t := state_progress
-			ua_r = Vector3(lerpf(0.2, -0.55, t), lerpf(0.0, -0.35, t), lerpf(0.18, 2.35, t))
-			fa_r = Vector3(lerpf(0.3, 1.65, t), lerpf(0.0, -0.65, t), lerpf(0.0, -0.45, t))
-			sh_r = Vector3(0.0, -0.15 * t, 0.22 * t)
-
+			sh_r = Vector3(0.0, -0.14 * state_progress, 0.18 * state_progress)
 		BowController.BowState.PULL_ARROW:
-			ua_l = Vector3(0.84, 0.42, -0.18)
-			fa_l = Vector3(0.50, 0.30, -0.32)
-			# Right arm lifts UP & sweeps forward pulling arrow clear of quiver
-			var t := state_progress
-			ua_r = Vector3(lerpf(-0.55, 0.85, t), lerpf(-0.35, -0.22, t), lerpf(2.35, 1.55, t))
-			fa_r = Vector3(lerpf(1.65, 0.85, t), lerpf(-0.65, -0.45, t), lerpf(-0.45, 0.0, t))
-			sh_r = Vector3(0.0, -0.10 * (1.0 - t), 0.24 * (1.0 - t * 0.4))
-
-		BowController.BowState.NOCK_ARROW:
-			ua_l = Vector3(0.96, 0.32, -0.14)
-			fa_l = Vector3(0.34, 0.22, -0.24)
-			# Right hand arcs forward in front of chest to meet the bowstring nock point
-			var t := state_progress
-			ua_r = Vector3(lerpf(0.85, 1.18, t), lerpf(-0.22, -0.52, t), lerpf(1.55, 0.42, t))
-			fa_r = Vector3(lerpf(0.85, 1.05, t), lerpf(-0.45, -0.68, t), 0.0)
-
-		BowController.BowState.READY_NOCKED:
-			var aim_w := 1.0 if is_aiming else 0.0
-			ua_l = Vector3(lerpf(0.95, 1.44, aim_w), lerpf(0.28, 0.42, aim_w), lerpf(-0.18, -0.10, aim_w))
-			fa_l = Vector3(lerpf(0.36, 0.14, aim_w), lerpf(0.20, 0.10, aim_w), 0.0)
-			ua_r = Vector3(lerpf(0.86, 1.24, aim_w), lerpf(-0.48, -0.52, aim_w), lerpf(0.36, 0.58, aim_w))
-			fa_r = Vector3(lerpf(0.92, 1.16, aim_w), lerpf(-0.62, -0.78, aim_w), 0.0)
-
+			sh_r = Vector3(0.0, -0.10 * (1.0 - state_progress), 0.18 * (1.0 - state_progress * 0.5))
+		BowController.BowState.NOCK_ARROW, BowController.BowState.READY_NOCKED:
+			sh_l = Vector3(0.0, 0.06, -0.02)
+			sh_r = Vector3(0.0, 0.14, 0.02)
 		BowController.BowState.DRAWING, BowController.BowState.HOLDING, BowController.BowState.LET_DOWN:
-			# Left bow arm extends straight forward toward target (-Z), balancing torso stance twist!
-			sh_l = Vector3(0.0, 0.10 * draw_ratio, -0.04 * draw_ratio)
-			ua_l = Vector3(lerpf(1.24, 1.54, draw_ratio) + tremor, lerpf(0.18, 0.34, draw_ratio), lerpf(-0.10, -0.04, draw_ratio))
-			fa_l = Vector3(lerpf(0.20, 0.04, draw_ratio), lerpf(0.10, 0.04, draw_ratio), 0.0)
-			# Right elbow draws horizontally back at shoulder height; +Y bends forearm inward/forward to right cheek anchor!
-			sh_r = Vector3(0.0, -0.16 * draw_ratio, 0.08 * draw_ratio)
-			ua_r = Vector3(lerpf(1.15, 0.25, draw_ratio) + tremor, lerpf(-0.35, -0.42, draw_ratio), lerpf(0.45, 1.48, draw_ratio))
-			fa_r = Vector3(lerpf(0.85, 0.22, draw_ratio), lerpf(0.75, 2.22, draw_ratio), lerpf(0.0, 0.28, draw_ratio))
-			ha_r = Vector3(0.0, 0.15 * draw_ratio, 0.0)
-
+			sh_l = Vector3(0.0, 0.08 * draw_ratio, -0.04 * draw_ratio)
+			sh_r = Vector3(0.0, lerpf(0.10, -0.16, draw_ratio), 0.08 * draw_ratio)
 		BowController.BowState.RELEASING:
-			# Crisp bow recoil + classic archery release (right hand pops cleanly past jaw/ear!)
-			var t := state_progress
-			ua_l = Vector3(1.56 + 0.06 * sin(t * PI), 0.50, -0.08)
-			fa_l = Vector3(0.06, 0.04, 0.0)
-			sh_r = Vector3(0.0, -0.32, 0.12)
-			ua_r = Vector3(-0.22, -0.45, 1.54)
-			fa_r = Vector3(1.55, -0.85, 0.0)
-
+			sh_l = Vector3(0.0, 0.08, -0.04)
+			sh_r = Vector3(0.0, -0.24, 0.10)
 		BowController.BowState.FOLLOW_THROUGH:
 			var t := state_progress
-			ua_l = Vector3(lerpf(1.52, 1.15, t), lerpf(0.48, 0.25, t), -0.10)
-			fa_l = Vector3(lerpf(0.08, 0.28, t), lerpf(0.06, 0.14, t), 0.0)
-			sh_r = Vector3(0.0, lerpf(-0.28, 0.0, t), lerpf(0.10, 0.0, t))
-			ua_r = Vector3(lerpf(-0.18, 0.15, t), lerpf(-0.40, 0.0, t), lerpf(1.48, 0.22, t))
-			fa_r = Vector3(lerpf(1.48, 0.38, t), lerpf(-0.78, -0.10, t), 0.0)
+			sh_l = Vector3(0.0, lerpf(0.08, 0.0, t), lerpf(-0.04, 0.0, t))
+			sh_r = Vector3(0.0, lerpf(-0.22, 0.0, t), lerpf(0.08, 0.0, t))
 
-	# Subtract detected A-pose / T-pose rest abduction so poses look identical on any rig rest pose
 	ua_l.z -= _rest_arm_abduction_l
 	ua_r.z -= _rest_arm_abduction_r
 
-	var blend_speed := 18.0 if bow_state == BowController.BowState.RELEASING else 13.0
-	_pose_bone_euler("Shoulder.L", sh_l, delta, blend_speed)
-	_pose_bone_euler("UpperArm.L", ua_l, delta, blend_speed)
-	_pose_bone_euler("Forearm.L", fa_l, delta, blend_speed)
-	_pose_bone_euler("Hand.L", ha_l, delta, blend_speed)
+	var fk_speed := 15.0
+	_pose_bone_euler("Shoulder.L", sh_l, delta, fk_speed)
+	_pose_bone_euler("UpperArm.L", ua_l, delta, fk_speed)
+	_pose_bone_euler("Forearm.L", fa_l, delta, fk_speed)
+	_pose_bone_euler("Hand.L", ha_l, delta, fk_speed)
 
-	_pose_bone_euler("Shoulder.R", sh_r, delta, blend_speed)
-	_pose_bone_euler("UpperArm.R", ua_r, delta, blend_speed)
-	_pose_bone_euler("Forearm.R", fa_r, delta, blend_speed)
-	_pose_bone_euler("Hand.R", ha_r, delta, blend_speed)
+	_pose_bone_euler("Shoulder.R", sh_r, delta, fk_speed)
+	_pose_bone_euler("UpperArm.R", ua_r, delta, fk_speed)
+	_pose_bone_euler("Forearm.R", fa_r, delta, fk_speed)
+	_pose_bone_euler("Hand.R", ha_r, delta, fk_speed)
 
+	# --- PASS 1: Left Bow Arm Analytic 2-Bone IK ---
+	var aim_forward := Vector3(0.0, sin(clamped_pitch), -cos(clamped_pitch)).normalized()
+	var aim_up := Vector3(0.0, cos(clamped_pitch), sin(clamped_pitch)).normalized()
+
+	var target_w_l := 0.0
+	var ext_l := 0.90
+	var offset_l := Vector3(0.08, 0.02, 0.0)
+	match bow_state:
+		BowController.BowState.IDLE:
+			target_w_l = 1.0 if is_aiming else 0.0
+			ext_l = 0.88
+			offset_l = Vector3(0.07, 0.01, 0.0)
+		BowController.BowState.REACH_QUIVER, BowController.BowState.PULL_ARROW:
+			target_w_l = 0.80
+			ext_l = 0.72
+			offset_l = Vector3(0.10, -0.06, 0.0)
+		BowController.BowState.NOCK_ARROW:
+			target_w_l = 1.0
+			ext_l = 0.76
+			offset_l = Vector3(0.11, -0.02, 0.0)
+		BowController.BowState.READY_NOCKED:
+			target_w_l = 1.0
+			ext_l = 0.85 if is_aiming else 0.78
+			offset_l = Vector3(0.09, 0.02 if is_aiming else -0.01, 0.0)
+		BowController.BowState.DRAWING, BowController.BowState.HOLDING, BowController.BowState.LET_DOWN:
+			target_w_l = 1.0
+			ext_l = lerpf(0.84, 0.90, draw_ratio)
+			offset_l = Vector3(lerpf(0.12, 0.19, draw_ratio), lerpf(0.02, 0.05, draw_ratio), 0.0) + Vector3(tremor * 0.7, tremor, 0.0)
+		BowController.BowState.RELEASING:
+			target_w_l = 1.0
+			ext_l = 0.91
+			offset_l = Vector3(0.19, 0.05 + sin(state_progress * PI) * 0.024, 0.0)
+		BowController.BowState.FOLLOW_THROUGH:
+			target_w_l = 1.0 - _smoothstep(0.20, 1.0, state_progress)
+			ext_l = 0.89
+			offset_l = Vector3(0.18, 0.04, 0.0)
+
+	var blend_rate_l := 24.0 if target_w_l >= _ik_weight_l else 12.0
+	if bow_state in [BowController.BowState.DRAWING, BowController.BowState.HOLDING, BowController.BowState.RELEASING]:
+		_ik_weight_l = 1.0
+	else:
+		_ik_weight_l = lerpf(_ik_weight_l, target_w_l, clampf(delta * blend_rate_l, 0.0, 1.0))
+
+	if _ik_weight_l > 0.005 and _bone_idx.has("UpperArm.L") and _bone_idx.has("Forearm.L") and _bone_idx.has("Hand.L"):
+		var s_l := skeleton.get_bone_global_pose(_bone_idx["UpperArm.L"]).origin
+		var arm_len_l := _get_chain_length("UpperArm.L", "Forearm.L", "Hand.L")
+		var target_l := s_l + aim_forward * (arm_len_l * ext_l) + Vector3(offset_l.x, 0.0, 0.0) + aim_up * offset_l.y
+		var pole_l := s_l + Vector3(-0.50, -0.25, 0.10)
+		_solve_two_bone_ik("UpperArm.L", "Forearm.L", "Hand.L", target_l, pole_l, _ik_weight_l)
+
+	# Flush skeleton & sync 3P bow world transform so bowstring nock position is 100% live THIS frame!
+	skeleton.force_update_all_bone_transforms()
+	if _bow_controller != null:
+		_bow_controller.sync_bow_world_pose(delta)
+
+	# --- PASS 2: Right Draw / Quiver Arm Analytic 2-Bone IK ---
+	if _bone_idx.has("UpperArm.R") and _bone_idx.has("Forearm.R") and _bone_idx.has("Hand.R"):
+		var s_r := skeleton.get_bone_global_pose(_bone_idx["UpperArm.R"]).origin
+		var head_pos := (
+			skeleton.get_bone_global_pose(_bone_idx["Head"]).origin
+			if _bone_idx.has("Head")
+			else Vector3(0.0, 1.585, -0.005)
+		)
+		var cheek_skel := head_pos + Vector3(0.072, 0.035, -0.055)
+
+		# Live bowstring nock in skeleton space
+		var nock_skel := cheek_skel + Vector3(0.0, -0.02, -0.02)
+		if _bow_controller != null and skeleton.is_inside_tree():
+			nock_skel = skeleton.to_local(_bow_controller.get_string_nock_world_pos())
+
+		# Live quiver mouth in skeleton space
+		var q_mouth_skel := s_r + Vector3(0.04, 0.18, 0.22)
+		var q_up_skel := Vector3(0.38, 0.90, 0.18).normalized()
+		if quiver_socket != null and quiver_socket.is_inside_tree() and skeleton.is_inside_tree():
+			var q_up_world := quiver_socket.global_transform.basis.y.normalized()
+			var q_mouth_world := quiver_socket.global_position + q_up_world * 0.28
+			q_mouth_skel = skeleton.to_local(q_mouth_world)
+			q_up_skel = (skeleton.global_transform.basis.inverse() * q_up_world).normalized()
+
+		var target_r := nock_skel
+		var pole_r := s_r + Vector3(0.45, 0.18, 0.55)
+		var target_w_r := 0.0
+
+		match bow_state:
+			BowController.BowState.IDLE:
+				target_w_r = 0.0
+
+			BowController.BowState.REACH_QUIVER:
+				var t := _smoothstep(0.0, 1.0, state_progress)
+				var start_p := s_r + Vector3(0.14, -0.16, 0.06)
+				var mid_p := s_r + Vector3(0.24, 0.18, 0.14)
+				target_r = _quad_bezier(start_p, mid_p, q_mouth_skel, t)
+				pole_r = s_r + Vector3(0.36, 0.36, 0.45)
+				target_w_r = clampf(state_progress * 3.5, 0.35, 1.0)
+
+			BowController.BowState.PULL_ARROW:
+				var t := _smoothstep(0.0, 1.0, state_progress)
+				var p0 := q_mouth_skel
+				var p1 := q_mouth_skel + q_up_skel * 0.24
+				var p2 := s_r + Vector3(0.24, 0.30, -0.06)
+				var p3 := s_r + Vector3(0.14, 0.10, -0.26)
+				target_r = _cubic_bezier(p0, p1, p2, p3, t)
+				pole_r = s_r + Vector3(0.42, 0.32, 0.32)
+				target_w_r = 1.0
+
+			BowController.BowState.NOCK_ARROW:
+				var t := _smoothstep(0.0, 1.0, state_progress)
+				var p0 := s_r + Vector3(0.14, 0.10, -0.26)
+				var p1 := s_r + Vector3(0.16, 0.04, -0.34)
+				var p2 := nock_skel + Vector3(0.08, 0.03, 0.04)
+				target_r = _cubic_bezier(p0, p1, p2, nock_skel, t)
+				pole_r = s_r + Vector3(0.45, 0.10, 0.35)
+				target_w_r = 1.0
+
+			BowController.BowState.READY_NOCKED:
+				target_r = nock_skel
+				pole_r = s_r + Vector3(0.45, 0.08, 0.42)
+				target_w_r = 1.0
+
+			BowController.BowState.DRAWING, BowController.BowState.HOLDING, BowController.BowState.LET_DOWN:
+				target_r = nock_skel
+				_last_release_start_skel = nock_skel
+				pole_r = s_r + Vector3(0.60, 0.02, 0.55)
+				target_w_r = 1.0
+
+			BowController.BowState.RELEASING:
+				var t := _smoothstep(0.0, 1.0, state_progress)
+				var release_follow := cheek_skel + Vector3(0.08, -0.02, 0.16)
+				target_r = _last_release_start_skel.lerp(release_follow, t)
+				pole_r = s_r + Vector3(0.58, 0.04, 0.60)
+				target_w_r = 1.0
+
+			BowController.BowState.FOLLOW_THROUGH:
+				target_r = cheek_skel + Vector3(0.08, -0.02, 0.16)
+				pole_r = s_r + Vector3(0.54, 0.04, 0.54)
+				target_w_r = 1.0 - _smoothstep(0.15, 1.0, state_progress)
+
+		# Snap weight immediately to 1.0 during active string-tracking states so Hand.R never lags behind the string!
+		if bow_state in [
+			BowController.BowState.PULL_ARROW,
+			BowController.BowState.NOCK_ARROW,
+			BowController.BowState.READY_NOCKED,
+			BowController.BowState.DRAWING,
+			BowController.BowState.HOLDING,
+			BowController.BowState.LET_DOWN,
+			BowController.BowState.RELEASING,
+		]:
+			_ik_weight_r = 1.0
+		elif bow_state == BowController.BowState.FOLLOW_THROUGH:
+			_ik_weight_r = target_w_r
+		else:
+			var blend_rate_r := 20.0 if target_w_r > _ik_weight_r else 10.0
+			_ik_weight_r = lerpf(_ik_weight_r, target_w_r, clampf(delta * blend_rate_r, 0.0, 1.0))
+
+		if _ik_weight_r > 0.005:
+			_solve_two_bone_ik("UpperArm.R", "Forearm.R", "Hand.R", target_r, pole_r, _ik_weight_r)
+
+		skeleton.force_update_all_bone_transforms()
+		if _bow_controller != null:
+			_bow_controller.sync_held_arrow_pose()
+
+
+## Analytic Law-of-Cosines 2-Bone IK Solver operating directly in Skeleton3D space.
+## Computes exact bone lengths from rest poses, solves exact shoulder->elbow and
+## elbow->wrist unit vectors with pole-vector plane control, and converts cleanly
+## into local bone pose rotations with zero twisting/flipping.
+func _solve_two_bone_ik(
+	upper_name: String,
+	lower_name: String,
+	hand_name: String,
+	target_skel_pos: Vector3,
+	pole_skel_pos: Vector3,
+	weight: float
+) -> void:
+	if skeleton == null or weight <= 0.001:
+		return
+	if not (_bone_idx.has(upper_name) and _bone_idx.has(lower_name) and _bone_idx.has(hand_name)):
+		return
+
+	var u_idx: int = _bone_idx[upper_name]
+	var l_idx: int = _bone_idx[lower_name]
+	var h_idx: int = _bone_idx[hand_name]
+	var p_idx: int = skeleton.get_bone_parent(u_idx)
+
+	# Exact bone segment vectors & lengths from rest pose
+	var rest_l_origin: Vector3 = skeleton.get_bone_rest(l_idx).origin
+	var rest_h_origin: Vector3 = skeleton.get_bone_rest(h_idx).origin
+	var l1: float = rest_l_origin.length()
+	var l2: float = rest_h_origin.length()
+	if l1 < 0.001 or l2 < 0.001:
+		return
+
+	var u_local_dir: Vector3 = rest_l_origin / l1
+	var l_local_dir: Vector3 = rest_h_origin / l2
+
+	# Preserve current FK pose rotations for clean weight blending
+	var fk_u_q: Quaternion = skeleton.get_bone_pose_rotation(u_idx).normalized()
+	var fk_l_q: Quaternion = skeleton.get_bone_pose_rotation(l_idx).normalized()
+	var fk_h_q: Quaternion = skeleton.get_bone_pose_rotation(h_idx).normalized()
+
+	# Current shoulder joint position and parent global orientation in Skeleton3D space
+	var s_pos: Vector3 = skeleton.get_bone_global_pose(u_idx).origin
+	var parent_g_q: Quaternion = Quaternion.IDENTITY
+	if p_idx != -1:
+		parent_g_q = skeleton.get_bone_global_pose(p_idx).basis.orthonormalized().get_rotation_quaternion()
+
+	# Target direction & clamped reachable distance
+	var to_target: Vector3 = target_skel_pos - s_pos
+	var dist: float = to_target.length()
+	var min_reach: float = absf(l1 - l2) + 0.005
+	var max_reach: float = (l1 + l2) * 0.9985
+	var d: float = clampf(dist, min_reach, max_reach)
+	var dir_t: Vector3 = (to_target / dist) if dist > 0.0001 else Vector3.FORWARD
+
+	# Pole vector projected perpendicular to shoulder->target axis (defines exact elbow bend plane)
+	var to_pole: Vector3 = pole_skel_pos - s_pos
+	var pole_perp: Vector3 = to_pole - dir_t * to_pole.dot(dir_t)
+	if pole_perp.length_squared() < 0.00001:
+		var fallback := Vector3.UP if absf(dir_t.dot(Vector3.UP)) < 0.9 else Vector3.RIGHT
+		pole_perp = fallback - dir_t * fallback.dot(dir_t)
+	var bend_dir: Vector3 = pole_perp.normalized()
+
+	# Exact Law of Cosines triangle solution
+	var cos_a: float = clampf((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d), -1.0, 1.0)
+	var sin_a: float = sqrt(maxf(0.0, 1.0 - cos_a * cos_a))
+
+	var elbow_pos: Vector3 = s_pos + dir_t * (l1 * cos_a) + bend_dir * (l1 * sin_a)
+	var wrist_pos: Vector3 = s_pos + dir_t * d
+
+	var dir_u_solved: Vector3 = (elbow_pos - s_pos).normalized()
+	var dir_l_solved: Vector3 = (wrist_pos - elbow_pos).normalized()
+
+	# Solve UpperArm local pose rotation via shortest-arc swing from rest bone direction
+	var rest_u_q: Quaternion = _bone_local_rest_q[upper_name]
+	var ref_u_q: Quaternion = (parent_g_q * rest_u_q).normalized()
+	var dir_u_ref: Vector3 = (ref_u_q * u_local_dir).normalized()
+	var swing_u: Quaternion = _shortest_arc_quat(dir_u_ref, dir_u_solved, bend_dir)
+	var global_u_q: Quaternion = (swing_u * ref_u_q).normalized()
+	var ik_u_q: Quaternion = (parent_g_q.inverse() * global_u_q).normalized()
+
+	# Solve Forearm local pose rotation from resulting upper-arm orientation onto elbow->wrist
+	var rest_l_q: Quaternion = _bone_local_rest_q[lower_name]
+	var ref_l_q: Quaternion = (global_u_q * rest_l_q).normalized()
+	var dir_l_ref: Vector3 = (ref_l_q * l_local_dir).normalized()
+	var hinge_axis: Vector3 = dir_u_solved.cross(bend_dir)
+	if hinge_axis.length_squared() < 0.00001:
+		hinge_axis = Vector3.UP
+	var swing_l: Quaternion = _shortest_arc_quat(dir_l_ref, dir_l_solved, hinge_axis.normalized())
+	var global_l_q: Quaternion = (swing_l * ref_l_q).normalized()
+	var ik_l_q: Quaternion = (global_u_q.inverse() * global_l_q).normalized()
+
+	var rest_h_q: Quaternion = _bone_local_rest_q[hand_name]
+
+	var w: float = clampf(weight, 0.0, 1.0)
+	if w >= 0.999:
+		skeleton.set_bone_pose_rotation(u_idx, ik_u_q)
+		skeleton.set_bone_pose_rotation(l_idx, ik_l_q)
+		skeleton.set_bone_pose_rotation(h_idx, rest_h_q)
+	else:
+		skeleton.set_bone_pose_rotation(u_idx, fk_u_q.slerp(ik_u_q, w).normalized())
+		skeleton.set_bone_pose_rotation(l_idx, fk_l_q.slerp(ik_l_q, w).normalized())
+		skeleton.set_bone_pose_rotation(h_idx, fk_h_q.slerp(rest_h_q, w).normalized())
+
+
+func _shortest_arc_quat(from_v: Vector3, to_v: Vector3, fallback_axis: Vector3) -> Quaternion:
+	var a := from_v.normalized()
+	var b := to_v.normalized()
+	var dot := a.dot(b)
+	if dot >= 0.999999:
+		return Quaternion.IDENTITY
+	if dot <= -0.999999:
+		var axis := fallback_axis.normalized()
+		if axis.length_squared() < 0.0001 or absf(a.dot(axis)) > 0.99:
+			axis = Vector3.UP if absf(a.dot(Vector3.UP)) < 0.9 else Vector3.RIGHT
+			axis = a.cross(axis).normalized()
+		return Quaternion(axis, PI)
+	return Quaternion(a, b).normalized()
+
+
+func _get_chain_length(upper_name: String, lower_name: String, hand_name: String) -> float:
+	if not (_bone_idx.has(upper_name) and _bone_idx.has(lower_name) and _bone_idx.has(hand_name)):
+		return 0.54
+	var l1 := skeleton.get_bone_rest(_bone_idx[lower_name]).origin.length()
+	var l2 := skeleton.get_bone_rest(_bone_idx[hand_name]).origin.length()
+	return l1 + l2
+
+
+func _smoothstep(edge0: float, edge1: float, x: float) -> float:
+	var t := clampf((x - edge0) / maxf(0.0001, edge1 - edge0), 0.0, 1.0)
+	return t * t * (3.0 - 2.0 * t)
+
+
+func _quad_bezier(a: Vector3, b: Vector3, c: Vector3, t: float) -> Vector3:
+	return a.lerp(b, t).lerp(b.lerp(c, t), t)
+
+
+func _cubic_bezier(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, t: float) -> Vector3:
+	var a := p0.lerp(p1, t)
+	var b := p1.lerp(p2, t)
+	var c := p2.lerp(p3, t)
+	return a.lerp(b, t).lerp(b.lerp(c, t), t)
+
+
+# ==============================================================================
+# First-Person Bow Anchor Choreography & Per-Bow Sight Pin Centering
+# ==============================================================================
 
 func _update_fp_bow_anchor(
 	delta: float,
@@ -353,80 +649,100 @@ func _update_fp_bow_anchor(
 	draw_fatigue: float,
 	is_holding_breath: bool
 ) -> void:
-	# Sight pin on bow_root is at (+0.034, +0.105, -0.055), so placing bow_root at
-	# (-0.034, -0.105, -0.52) centers the glowing sight ring directly on the crosshair!
-	var target_pos := Vector3(-0.21, -0.25, -0.44)
-	var target_rot := Vector3(8.0, 13.0, -20.0)
+	var bow_id := _bow_controller.current_bow_id if _bow_controller != null else "recurve"
+	var bow_sway_mult := _bow_controller.get_sway_multiplier() if _bow_controller != null else 1.0
+
+	# Built-in brass sight pin on recurve_bow.glb & fallback compound is at (-0.016, +0.098, -0.024).
+	# Placing bow_root at (+0.009, -0.099, -0.58) with -4 deg Z cant centers the sight pin dead-on (0,0)!
+	var full_pos := Vector3(0.009, -0.099, -0.58)
+	var full_rot := Vector3(0.0, 0.0, -4.0)
+	if bow_id == "longbow":
+		# Traditional instinctive shooting (no sight pin): gentle cant aligns arrow tip right under crosshair
+		full_pos = Vector3(0.006, -0.084, -0.58)
+		full_rot = Vector3(0.0, 0.0, -7.5)
+	elif bow_id == "compound":
+		# Compact tactical vertical hold with glowing 3-pin sight housing centered dead-on crosshair
+		full_pos = Vector3(0.025, -0.114, -0.56)
+		full_rot = Vector3(0.0, 0.0, -1.5)
+
+	var target_pos := Vector3(-0.20, -0.24, -0.44)
+	var target_rot := Vector3(8.0, 12.0, -20.0)
 
 	match bow_state:
 		BowController.BowState.IDLE:
 			if is_aiming:
-				target_pos = Vector3(-0.11, -0.14, -0.49)
-				target_rot = Vector3(1.0, 4.0, -8.0)
+				target_pos = full_pos + Vector3(-0.07, -0.03, 0.08)
+				target_rot = full_rot + Vector3(1.0, 3.0, -5.0)
 
 		BowController.BowState.REACH_QUIVER:
-			target_pos = Vector3(-0.23, -0.21, -0.42)
-			target_rot = Vector3(6.0, 16.0, -28.0)
+			var t := _smoothstep(0.0, 1.0, state_progress)
+			target_pos = Vector3(-0.20, -0.24, -0.44).lerp(Vector3(-0.18, -0.21, -0.42), t)
+			target_rot = Vector3(8.0, 12.0, -20.0).lerp(Vector3(5.0, 14.0, -26.0), t)
 
 		BowController.BowState.PULL_ARROW:
-			target_pos = Vector3(-0.18, -0.18, -0.44)
-			target_rot = Vector3(4.0, 14.0, -32.0)
+			var t := _smoothstep(0.0, 1.0, state_progress)
+			target_pos = Vector3(-0.18, -0.21, -0.42).lerp(Vector3(-0.14, -0.17, -0.45), t)
+			target_rot = Vector3(5.0, 14.0, -26.0).lerp(Vector3(3.0, 11.0, -30.0), t)
 
 		BowController.BowState.NOCK_ARROW:
-			target_pos = Vector3(-0.13, -0.15, -0.47)
-			target_rot = Vector3(2.0, 9.0, -34.0)
+			var t := _smoothstep(0.0, 1.0, state_progress)
+			target_pos = Vector3(-0.14, -0.17, -0.45).lerp(Vector3(-0.09, -0.14, -0.49), t)
+			target_rot = Vector3(3.0, 11.0, -30.0).lerp(Vector3(1.5, 6.0, -22.0), t)
 
 		BowController.BowState.READY_NOCKED:
 			if is_aiming:
-				target_pos = Vector3(-0.068, -0.118, -0.51)
-				target_rot = Vector3(0.0, 2.0, -6.0)
+				target_pos = full_pos + Vector3(-0.038, -0.015, 0.06)
+				target_rot = full_rot + Vector3(0.0, 1.5, -3.5)
 			else:
-				target_pos = Vector3(-0.14, -0.17, -0.48)
-				target_rot = Vector3(2.0, 7.0, -16.0)
+				target_pos = Vector3(-0.11, -0.16, -0.49)
+				target_rot = Vector3(2.0, 6.0, -15.0)
 
 		BowController.BowState.DRAWING, BowController.BowState.HOLDING, BowController.BowState.LET_DOWN:
-			var ready_pos := Vector3(-0.14, -0.15, -0.54)
-			var full_pos := Vector3(-0.045, -0.105, -0.60)
-			var ready_rot := Vector3(1.5, 5.0, -14.0)
-			var full_rot := Vector3(0.0, 1.2, -5.0)
-			var t := clampf(draw_ratio * 1.35, 0.0, 1.0)
-			target_pos = ready_pos.lerp(full_pos, t)
-			target_rot = ready_rot.lerp(full_rot, t)
+			var ready_pos := full_pos + Vector3(-0.08, -0.04, 0.06)
+			var ready_rot := full_rot + Vector3(1.5, 4.0, -9.0)
+			var t := clampf(draw_ratio * 1.30, 0.0, 1.0)
+			var ease_t := t * t * (3.0 - 2.0 * t)
+			target_pos = ready_pos.lerp(full_pos, ease_t)
+			target_rot = ready_rot.lerp(full_rot, ease_t)
 
 		BowController.BowState.RELEASING:
 			var kick := sin(state_progress * PI)
-			target_pos = Vector3(-0.038, -0.095, -0.56 - kick * 0.032)
-			target_rot = Vector3(4.8 * kick, -1.5 * kick, -6.5)
+			target_pos = full_pos + Vector3(0.004, 0.008 * kick, -kick * 0.028)
+			target_rot = full_rot + Vector3(4.2 * kick, -1.2 * kick, -2.5)
 
 		BowController.BowState.FOLLOW_THROUGH:
 			var t := state_progress
-			target_pos = Vector3(-0.055, -0.12, -0.52).lerp(Vector3(-0.18, -0.22, -0.45), t * 0.55)
-			target_rot = Vector3(1.0, 2.0, -7.0).lerp(Vector3(6.0, 11.0, -18.0), t * 0.55)
+			target_pos = (full_pos + Vector3(-0.02, -0.02, 0.04)).lerp(Vector3(-0.18, -0.22, -0.45), t * 0.55)
+			target_rot = (full_rot + Vector3(1.0, 2.0, -3.0)).lerp(Vector3(6.0, 11.0, -18.0), t * 0.55)
 
-	# Subtle tactile walk bob & breathing micro-sway (dampened 82% while holding breath)
-	var bob_scale := lerpf(1.0, 0.25, draw_ratio)
-	var walk_x := cos(_walk_cycle) * 0.011 * clampf(move_factor, 0.0, 1.0) * bob_scale
-	var walk_y := absf(sin(_walk_cycle)) * -0.013 * clampf(move_factor, 0.0, 1.0) * bob_scale
+	# Tactile walk bob & breathing micro-sway (scaled by bow stability & dampened 82% on hold breath)
+	var bob_scale := lerpf(1.0, 0.22, draw_ratio)
+	var walk_x := cos(_walk_cycle) * 0.010 * clampf(move_factor, 0.0, 1.0) * bob_scale
+	var walk_y := absf(sin(_walk_cycle)) * -0.012 * clampf(move_factor, 0.0, 1.0) * bob_scale
 
-	var sway_mult := 0.18 if is_holding_breath else 1.0
-	var breath_y := sin(_breath_time * 1.9) * 0.0045 * sway_mult
-	var breath_x := cos(_breath_time * 1.15) * 0.0032 * sway_mult
+	var sway_scale := (0.18 if is_holding_breath else 1.0) * bow_sway_mult
+	var breath_y := sin(_breath_time * 1.9) * 0.0042 * sway_scale
+	var breath_x := cos(_breath_time * 1.15) * 0.0030 * sway_scale
 
 	var fatigue_x := 0.0
 	var fatigue_y := 0.0
 	if draw_fatigue > 0.05:
-		fatigue_x = sin(_breath_time * 26.0) * 0.0065 * draw_fatigue
-		fatigue_y = cos(_breath_time * 33.0) * 0.0055 * draw_fatigue
+		fatigue_x = sin(_breath_time * 26.0) * 0.0062 * draw_fatigue * bow_sway_mult
+		fatigue_y = cos(_breath_time * 33.0) * 0.0052 * draw_fatigue * bow_sway_mult
 
 	target_pos += Vector3(walk_x + breath_x + fatigue_x, walk_y + breath_y + fatigue_y, 0.0)
 
-	var lerp_rate := 20.0 if bow_state == BowController.BowState.RELEASING else 12.0
+	var lerp_rate := 24.0 if bow_state == BowController.BowState.RELEASING else 14.0
 	_fp_bow_pos_cur = _fp_bow_pos_cur.lerp(target_pos, clampf(delta * lerp_rate, 0.0, 1.0))
 	_fp_bow_rot_cur = _fp_bow_rot_cur.lerp(target_rot, clampf(delta * lerp_rate, 0.0, 1.0))
 
 	fp_bow_anchor.position = _fp_bow_pos_cur
 	fp_bow_anchor.rotation_degrees = _fp_bow_rot_cur
 
+
+# ==============================================================================
+# Skeleton Pose Utilities & Rest Data Caching
+# ==============================================================================
 
 func _pose_bone_euler(bone_name: String, target_euler: Vector3, delta: float, speed: float) -> void:
 	if not _bone_idx.has(bone_name):
@@ -463,12 +779,10 @@ func _cache_skeleton_rest_data() -> void:
 			_bone_rest_pos[bname] = local_rest.origin
 			_bone_current_euler[bname] = Vector3.ZERO
 
-	# Detect A-pose or T-pose arm abduction automatically from rest joint positions
 	if _bone_idx.has("UpperArm.L") and _bone_idx.has("Forearm.L"):
 		var ua_pos := skeleton.get_bone_global_rest(_bone_idx["UpperArm.L"]).origin
 		var fa_pos := skeleton.get_bone_global_rest(_bone_idx["Forearm.L"]).origin
 		var dir_l := (fa_pos - ua_pos).normalized()
-		# Angle from straight down (0, -1, 0) in XY plane; negative Z rotates -Y toward -X
 		_rest_arm_abduction_l = atan2(dir_l.x, -dir_l.y)
 
 	if _bone_idx.has("UpperArm.R") and _bone_idx.has("Forearm.R"):
@@ -482,12 +796,9 @@ func _create_attachment_sockets() -> void:
 	if skeleton == null:
 		return
 
-	# Left Hand Socket (Bow Grip) — compensated for bone rest orientation so bow stands upright
 	hand_l_socket = _make_bone_socket("Hand.L", "HandLSocket", Vector3(0.0, 0.03, 0.0), Vector3(-55.0, 0.0, 0.0), true)
-	# Right Hand Socket (Arrow Pull / String Draw)
 	hand_r_socket = _make_bone_socket("Hand.R", "HandRSocket", Vector3(0.0, 0.03, 0.0), Vector3.ZERO, true)
 
-	# Back Quiver Socket (Chest or Spine1, slung diagonally across back with mouth behind right shoulder)
 	var quiver_bone := "Chest" if _bone_idx.has("Chest") else ("Spine1" if _bone_idx.has("Spine1") else "Spine")
 	quiver_socket = _make_bone_socket(
 		quiver_bone,
@@ -554,7 +865,6 @@ func _find_skeleton(root: Node) -> Skeleton3D:
 
 
 func _build_fallback_archer(parent: Node3D) -> Skeleton3D:
-	# Clean articulated procedural humanoid with the exact 20 bones expected by archer_human.glb
 	var skel := Skeleton3D.new()
 	skel.name = "FallbackArcherSkeleton"
 	parent.add_child(skel)
@@ -615,14 +925,12 @@ func _build_fallback_archer(parent: Node3D) -> Skeleton3D:
 	hood_mat.albedo_color = Color(0.16, 0.22, 0.15)
 	hood_mat.roughness = 0.9
 
-	# Torso & head visuals
 	_attach_fallback_part(skel, "Hips", "PelvisMesh", _make_box(Vector3(0.30, 0.18, 0.20)), Vector3(0.0, 0.02, 0.0), pants_mat)
 	_attach_fallback_part(skel, "Spine1", "TorsoMesh", _make_box(Vector3(0.34, 0.34, 0.22)), Vector3(0.0, 0.08, 0.0), jacket_mat)
 	_attach_fallback_part(skel, "Chest", "ChestMesh", _make_box(Vector3(0.38, 0.22, 0.24)), Vector3(0.0, 0.05, 0.0), jacket_mat)
 	_attach_fallback_part(skel, "Head", "HeadMesh", _make_sphere(0.115), Vector3(0.0, 0.09, 0.0), skin_mat)
 	_attach_fallback_part(skel, "Head", "HoodMesh", _make_sphere(0.132), Vector3(0.0, 0.11, 0.02), hood_mat)
 
-	# Arms
 	for side in ["L", "R"]:
 		_attach_fallback_part(skel, "UpperArm.%s" % side, "UpperArmMesh_%s" % side, _make_capsule(0.052, 0.26), Vector3(0.0, -0.14, 0.0), jacket_mat)
 		_attach_fallback_part(skel, "Forearm.%s" % side, "ForearmMesh_%s" % side, _make_capsule(0.044, 0.24), Vector3(0.0, -0.13, 0.0), jacket_mat)

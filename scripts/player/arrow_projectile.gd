@@ -23,6 +23,9 @@ const VITALS_MASK := 8
 ## Optional RIDs to exclude from raycasts (e.g. shooter CharacterBody3D).
 var exclude_rids: Array[RID] = []
 
+## Damage multiplier from the equipped bow (e.g., 1.0 recurve, 1.35 longbow, 1.18 compound).
+var damage_mult: float = 1.0
+
 var _velocity: Vector3 = Vector3.ZERO
 var _wind_vec: Vector3 = Vector3.ZERO
 var _shooter_origin: Vector3 = Vector3.ZERO
@@ -152,7 +155,8 @@ func _handle_impact(hit: Dictionary, flight_dir: Vector3, space_state: PhysicsDi
 
 	if deer_root != null:
 		var speed_t := clampf((impact_speed - 26.0) / (68.0 - 26.0), 0.0, 1.0)
-		var damage := lerpf(60.0, 100.0, speed_t) if is_vital else lerpf(24.0, 42.0, speed_t)
+		var base_damage := lerpf(60.0, 100.0, speed_t) if is_vital else lerpf(24.0, 42.0, speed_t)
+		var damage := base_damage * damage_mult
 		var deer_res: Variant = deer_root.call("receive_arrow_hit", damage, is_vital, hit_pos, _shooter_origin)
 
 		var result: Dictionary = {

@@ -1,5 +1,5 @@
 extends Control
-## Graphics & Display Options Menu synced to GameSettings.graphics.
+## Clean Minimalist Graphics & Display Options Menu synced to GameSettings.graphics.
 ## Works seamlessly in both Main Menu and Pause Menu (PROCESS_MODE_ALWAYS).
 
 signal closed()
@@ -45,10 +45,10 @@ func _build_ui() -> void:
 	add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(780, 640)
+	panel.custom_minimum_size = Vector2(720, 610)
 	panel.add_theme_stylebox_override(
 		"panel",
-		TimberUITheme.make_panel_style(TimberUITheme.PANEL_BG_DARK, TimberUITheme.BORDER_MOSS_BRIGHT, 1, 8, 28, 22)
+		TimberUITheme.make_panel_style(TimberUITheme.PANEL_BG_DARK, TimberUITheme.BORDER_MOSS, 1, 6, 30, 24)
 	)
 	center.add_child(panel)
 
@@ -56,26 +56,27 @@ func _build_ui() -> void:
 	root_vbox.add_theme_constant_override("separation", 14)
 	panel.add_child(root_vbox)
 
-	# --- Header ---
-	var header := VBoxContainer.new()
-	header.add_theme_constant_override("separation", 4)
-	root_vbox.add_child(header)
+	# --- Minimal Header ---
+	var header_row := HBoxContainer.new()
+	root_vbox.add_child(header_row)
 
 	var title := Label.new()
-	title.text = "GRAPHICS & DISPLAY"
-	title.add_theme_font_size_override("font_size", 24)
-	title.add_theme_color_override("font_color", TimberUITheme.ACCENT_AMBER)
-	header.add_child(title)
+	title.text = "GRAPHICS"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.add_theme_font_size_override("font_size", 22)
+	title.add_theme_color_override("font_color", TimberUITheme.TEXT_IVORY)
+	header_row.add_child(title)
 
 	var subtitle := Label.new()
-	subtitle.text = "All graphics settings apply immediately and save to your local profile."
-	subtitle.add_theme_font_size_override("font_size", 14)
+	subtitle.text = "Changes apply immediately"
+	subtitle.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	subtitle.add_theme_font_size_override("font_size", 12)
 	subtitle.add_theme_color_override("font_color", TimberUITheme.TEXT_MUTED)
-	header.add_child(subtitle)
+	header_row.add_child(subtitle)
 
-	root_vbox.add_child(HSeparator.new())
+	root_vbox.add_child(TimberUITheme.make_hairline_divider(0.20))
 
-	# --- Scrollable Options ---
+	# --- Scrollable Two-Column Options ---
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -83,80 +84,80 @@ func _build_ui() -> void:
 
 	var content := VBoxContainer.new()
 	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	content.add_theme_constant_override("separation", 9)
+	content.add_theme_constant_override("separation", 6)
 	scroll.add_child(content)
 
 	# Display Subsection
 	content.add_child(_make_section_header("DISPLAY & CAMERA"))
 
-	# Quality Preset
 	_preset_opt = _add_option_row(content, "Quality Preset", ["Low", "Medium", "High", "Ultra", "Custom"])
-	_preset_opt.set_item_disabled(4, true) # Custom is auto-selected when editing manually
+	_preset_opt.set_item_disabled(4, true)
 	_preset_opt.item_selected.connect(_on_preset_selected)
+	content.add_child(TimberUITheme.make_hairline_divider(0.09))
 
-	# Window Mode
-	_window_mode_opt = _add_option_row(content, "Window Mode", ["Windowed", "Borderless Fullscreen", "Exclusive Fullscreen"])
+	_window_mode_opt = _add_option_row(content, "Window Mode", ["Windowed", "Borderless", "Fullscreen"])
 	_window_mode_opt.item_selected.connect(_on_window_mode_selected)
+	content.add_child(TimberUITheme.make_hairline_divider(0.09))
 
-	# Resolution
 	var res_labels: Array[String] = []
 	for res in GameSettings.RESOLUTIONS:
-		res_labels.append("%d x %d" % [res.x, res.y])
+		res_labels.append("%d × %d" % [res.x, res.y])
 	_resolution_opt = _add_option_row(content, "Resolution", res_labels)
 	_resolution_opt.item_selected.connect(_on_resolution_selected)
+	content.add_child(TimberUITheme.make_hairline_divider(0.09))
 
-	# VSync
-	_vsync_chk = _add_toggle_row(content, "Vertical Sync (VSync)")
+	_vsync_chk = _add_toggle_row(content, "VSync")
 	_vsync_chk.toggled.connect(func(v: bool) -> void: _set_opt("vsync", v))
+	content.add_child(TimberUITheme.make_hairline_divider(0.09))
 
-	# FOV
 	var fov_row := _add_slider_row(content, "Field of View", 60.0, 95.0, 1.0)
 	_fov_slider = fov_row["slider"]
 	_fov_val = fov_row["value_label"]
 	_fov_slider.value_changed.connect(_on_fov_changed)
 
-	content.add_child(HSeparator.new())
+	var section_gap := Control.new()
+	section_gap.custom_minimum_size = Vector2(0, 10)
+	content.add_child(section_gap)
 
 	# Rendering Subsection
 	content.add_child(_make_section_header("RENDERING & ATMOSPHERE"))
 
-	# Render Scale
 	var rs_row := _add_slider_row(content, "Render Scale", 0.50, 1.00, 0.05)
 	_render_scale_slider = rs_row["slider"]
 	_render_scale_val = rs_row["value_label"]
 	_render_scale_slider.value_changed.connect(_on_render_scale_changed)
+	content.add_child(TimberUITheme.make_hairline_divider(0.09))
 
-	# Anti-Aliasing MSAA
 	_msaa_opt = _add_option_row(content, "Anti-Aliasing (MSAA)", ["Off", "2x", "4x", "8x"])
 	_msaa_opt.item_selected.connect(func(idx: int) -> void: _set_opt("msaa", idx))
+	content.add_child(TimberUITheme.make_hairline_divider(0.09))
 
-	# Shadow Quality
 	_shadow_opt = _add_option_row(content, "Shadow Quality", ["Off", "Medium", "High", "Ultra"])
 	_shadow_opt.item_selected.connect(func(idx: int) -> void: _set_opt("shadow_quality", idx))
+	content.add_child(TimberUITheme.make_hairline_divider(0.09))
 
-	# SSAO
-	_ssao_chk = _add_toggle_row(content, "Screen-Space Ambient Occlusion (SSAO)")
+	_ssao_chk = _add_toggle_row(content, "Ambient Occlusion (SSAO)")
 	_ssao_chk.toggled.connect(func(v: bool) -> void: _set_opt("ssao", v))
+	content.add_child(TimberUITheme.make_hairline_divider(0.09))
 
-	# SDFGI
 	_sdfgi_chk = _add_toggle_row(content, "Global Illumination (SDFGI)")
 	_sdfgi_chk.toggled.connect(func(v: bool) -> void: _set_opt("sdfgi", v))
+	content.add_child(TimberUITheme.make_hairline_divider(0.09))
 
-	# Volumetric Fog
 	_fog_chk = _add_toggle_row(content, "Volumetric Forest Fog")
 	_fog_chk.toggled.connect(func(v: bool) -> void: _set_opt("volumetric_fog", v))
+	content.add_child(TimberUITheme.make_hairline_divider(0.09))
 
-	# Bloom / Glow
 	_glow_chk = _add_toggle_row(content, "Bloom & Sunlight Glow")
 	_glow_chk.toggled.connect(func(v: bool) -> void: _set_opt("glow", v))
+	content.add_child(TimberUITheme.make_hairline_divider(0.09))
 
-	# Foliage Density
-	var fol_row := _add_slider_row(content, "Foliage & Undergrowth Density", 0.25, 1.00, 0.05)
+	var fol_row := _add_slider_row(content, "Foliage Density", 0.25, 1.00, 0.05)
 	_foliage_slider = fol_row["slider"]
 	_foliage_val = fol_row["value_label"]
 	_foliage_slider.value_changed.connect(_on_foliage_changed)
 
-	root_vbox.add_child(HSeparator.new())
+	root_vbox.add_child(TimberUITheme.make_hairline_divider(0.20))
 
 	# --- Bottom Bar ---
 	var bottom := HBoxContainer.new()
@@ -165,7 +166,7 @@ func _build_ui() -> void:
 
 	_profile_badge = Label.new()
 	_profile_badge.text = "Profile: High"
-	_profile_badge.add_theme_font_size_override("font_size", 14)
+	_profile_badge.add_theme_font_size_override("font_size", 13)
 	_profile_badge.add_theme_color_override("font_color", TimberUITheme.TEXT_MUTED)
 	_profile_badge.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_profile_badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -173,7 +174,7 @@ func _build_ui() -> void:
 
 	var back_btn := Button.new()
 	back_btn.text = "Back"
-	back_btn.custom_minimum_size = Vector2(140, 42)
+	back_btn.custom_minimum_size = Vector2(128, 38)
 	TimberUITheme.style_primary_button(back_btn)
 	back_btn.pressed.connect(func() -> void: closed.emit())
 	bottom.add_child(back_btn)
@@ -184,32 +185,12 @@ func _build_ui() -> void:
 func _make_section_header(text: String) -> Label:
 	var lbl := Label.new()
 	lbl.text = text
-	lbl.add_theme_font_size_override("font_size", 14)
+	lbl.add_theme_font_size_override("font_size", 12)
 	lbl.add_theme_color_override("font_color", TimberUITheme.ACCENT_AMBER)
 	return lbl
 
 
 func _add_option_row(parent: VBoxContainer, label_text: String, items: Array) -> OptionButton:
-	var row := HBoxContainer.new()
-	row.custom_minimum_size = Vector2(0, 38)
-	row.add_theme_constant_override("separation", 12)
-	parent.add_child(row)
-
-	var lbl := Label.new()
-	lbl.text = label_text
-	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	row.add_child(lbl)
-
-	var opt := OptionButton.new()
-	opt.custom_minimum_size = Vector2(240, 36)
-	for item in items:
-		opt.add_item(str(item))
-	row.add_child(opt)
-	return opt
-
-
-func _add_toggle_row(parent: VBoxContainer, label_text: String) -> CheckButton:
 	var row := HBoxContainer.new()
 	row.custom_minimum_size = Vector2(0, 36)
 	row.add_theme_constant_override("separation", 12)
@@ -221,8 +202,30 @@ func _add_toggle_row(parent: VBoxContainer, label_text: String) -> CheckButton:
 	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(lbl)
 
+	var opt := OptionButton.new()
+	opt.custom_minimum_size = Vector2(224, 31)
+	opt.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	for item in items:
+		opt.add_item(str(item))
+	row.add_child(opt)
+	return opt
+
+
+func _add_toggle_row(parent: VBoxContainer, label_text: String) -> CheckButton:
+	var row := HBoxContainer.new()
+	row.custom_minimum_size = Vector2(0, 34)
+	row.add_theme_constant_override("separation", 12)
+	parent.add_child(row)
+
+	var lbl := Label.new()
+	lbl.text = label_text
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(lbl)
+
 	var chk := CheckButton.new()
 	chk.text = "Off"
+	chk.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	chk.toggled.connect(func(v: bool) -> void: chk.text = "On" if v else "Off")
 	row.add_child(chk)
 	return chk
@@ -230,8 +233,8 @@ func _add_toggle_row(parent: VBoxContainer, label_text: String) -> CheckButton:
 
 func _add_slider_row(parent: VBoxContainer, label_text: String, min_v: float, max_v: float, step_v: float) -> Dictionary:
 	var row := HBoxContainer.new()
-	row.custom_minimum_size = Vector2(0, 38)
-	row.add_theme_constant_override("separation", 14)
+	row.custom_minimum_size = Vector2(0, 36)
+	row.add_theme_constant_override("separation", 12)
 	parent.add_child(row)
 
 	var lbl := Label.new()
@@ -244,14 +247,15 @@ func _add_slider_row(parent: VBoxContainer, label_text: String, min_v: float, ma
 	slider.min_value = min_v
 	slider.max_value = max_v
 	slider.step = step_v
-	slider.custom_minimum_size = Vector2(210, 24)
+	slider.custom_minimum_size = Vector2(164, 22)
 	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(slider)
 
 	var val_lbl := Label.new()
-	val_lbl.custom_minimum_size = Vector2(64, 0)
+	val_lbl.custom_minimum_size = Vector2(48, 0)
 	val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	val_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	val_lbl.add_theme_font_size_override("font_size", 14)
 	val_lbl.add_theme_color_override("font_color", TimberUITheme.ACCENT_AMBER)
 	row.add_child(val_lbl)
 
@@ -269,7 +273,7 @@ func _sync_from_settings() -> void:
 	if _preset_opt:
 		_preset_opt.select(preset_idx)
 	if _profile_badge:
-		_profile_badge.text = "Active Profile: %s" % preset_str
+		_profile_badge.text = "Profile: %s" % preset_str
 
 	var win_mode := clampi(int(g.get("window_mode", 0)), 0, 2)
 	if _window_mode_opt:

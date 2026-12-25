@@ -22,6 +22,7 @@ const REMAP_ACTIONS: Array[String] = [
 	"aim_focus",
 	"hold_breath",
 	"cancel_draw",
+	"interact",
 ]
 
 const ACTION_LABELS: Dictionary = {
@@ -39,6 +40,7 @@ const ACTION_LABELS: Dictionary = {
 	"aim_focus": "Aim Focus",
 	"hold_breath": "Hold Breath (While Aiming)",
 	"cancel_draw": "Let Down / Cancel Draw",
+	"interact": "Interact (Lodge / Bows)",
 }
 
 const RESOLUTIONS: Array[Vector2i] = [

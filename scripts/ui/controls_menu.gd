@@ -1,6 +1,6 @@
 extends Control
-## Controls & Keybindings Remapping Menu for Timberline: Bowhunt.
-## Works cleanly in both the Main Menu and inside the paused Pause Menu.
+## Clean Minimalist Controls & Keybindings Remapping Menu for Timberline: Bowhunt.
+## Automatically lists every action in GameSettings.REMAP_ACTIONS (including "interact").
 
 signal closed()
 
@@ -34,7 +34,7 @@ func cancel_capture() -> void:
 		_capturing_action = ""
 		_refresh_binding_buttons()
 		if _status_label:
-			_status_label.text = "Click any binding to reassign. Press ESC to cancel."
+			_status_label.text = "Select a binding to reassign  •  ESC cancels"
 			_status_label.add_theme_color_override("font_color", TimberUITheme.TEXT_MUTED)
 
 
@@ -47,10 +47,10 @@ func _build_ui() -> void:
 	add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(780, 620)
+	panel.custom_minimum_size = Vector2(720, 600)
 	panel.add_theme_stylebox_override(
 		"panel",
-		TimberUITheme.make_panel_style(TimberUITheme.PANEL_BG_DARK, TimberUITheme.BORDER_MOSS_BRIGHT, 1, 8, 28, 22)
+		TimberUITheme.make_panel_style(TimberUITheme.PANEL_BG_DARK, TimberUITheme.BORDER_MOSS, 1, 6, 30, 24)
 	)
 	center.add_child(panel)
 
@@ -58,26 +58,27 @@ func _build_ui() -> void:
 	root_vbox.add_theme_constant_override("separation", 14)
 	panel.add_child(root_vbox)
 
-	# --- Header ---
-	var header_box := VBoxContainer.new()
-	header_box.add_theme_constant_override("separation", 4)
-	root_vbox.add_child(header_box)
+	# --- Minimal Header ---
+	var header_row := HBoxContainer.new()
+	root_vbox.add_child(header_row)
 
 	var title := Label.new()
-	title.text = "CONTROLS & KEYBINDINGS"
-	title.add_theme_font_size_override("font_size", 24)
-	title.add_theme_color_override("font_color", TimberUITheme.ACCENT_AMBER)
-	header_box.add_child(title)
+	title.text = "CONTROLS"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.add_theme_font_size_override("font_size", 22)
+	title.add_theme_color_override("font_color", TimberUITheme.TEXT_IVORY)
+	header_row.add_child(title)
 
 	_status_label = Label.new()
-	_status_label.text = "Click any binding to reassign. Press ESC to cancel."
-	_status_label.add_theme_font_size_override("font_size", 14)
+	_status_label.text = "Select a binding to reassign  •  ESC cancels"
+	_status_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_status_label.add_theme_font_size_override("font_size", 12)
 	_status_label.add_theme_color_override("font_color", TimberUITheme.TEXT_MUTED)
-	header_box.add_child(_status_label)
+	header_row.add_child(_status_label)
 
-	root_vbox.add_child(HSeparator.new())
+	root_vbox.add_child(TimberUITheme.make_hairline_divider(0.20))
 
-	# --- Scrollable Content ---
+	# --- Scrollable Two-Column Content ---
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -85,32 +86,32 @@ func _build_ui() -> void:
 
 	var content := VBoxContainer.new()
 	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	content.add_theme_constant_override("separation", 10)
+	content.add_theme_constant_override("separation", 6)
 	scroll.add_child(content)
 
-	# Mouse Section
+	# Section 1: Mouse & Aiming
 	content.add_child(_make_section_header("MOUSE & AIMING"))
 
-	# Mouse Sensitivity
 	var sens_row := _make_slider_row("Mouse Sensitivity", 0.05, 0.80, 0.01)
 	_mouse_sens_slider = sens_row["slider"]
 	_mouse_sens_value = sens_row["value_label"]
 	_mouse_sens_slider.value_changed.connect(_on_mouse_sens_changed)
 	content.add_child(sens_row["container"])
+	content.add_child(TimberUITheme.make_hairline_divider(0.10))
 
-	# Aim Sensitivity Multiplier
-	var aim_row := _make_slider_row("Aim Sensitivity Multiplier", 0.15, 1.00, 0.01)
+	var aim_row := _make_slider_row("Aim Sensitivity", 0.15, 1.00, 0.01)
 	_aim_sens_slider = aim_row["slider"]
 	_aim_sens_value = aim_row["value_label"]
 	_aim_sens_slider.value_changed.connect(_on_aim_sens_changed)
 	content.add_child(aim_row["container"])
+	content.add_child(TimberUITheme.make_hairline_divider(0.10))
 
-	# Invert Y-Axis
 	var invert_row := HBoxContainer.new()
-	invert_row.custom_minimum_size = Vector2(0, 38)
+	invert_row.custom_minimum_size = Vector2(0, 36)
 	var invert_lbl := Label.new()
 	invert_lbl.text = "Invert Y-Axis"
 	invert_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	invert_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	invert_row.add_child(invert_lbl)
 
 	_invert_y_check = CheckButton.new()
@@ -119,52 +120,49 @@ func _build_ui() -> void:
 	invert_row.add_child(_invert_y_check)
 	content.add_child(invert_row)
 
-	var sep2 := HSeparator.new()
-	content.add_child(sep2)
+	var section_gap := Control.new()
+	section_gap.custom_minimum_size = Vector2(0, 10)
+	content.add_child(section_gap)
 
-	# Keybindings Section
-	content.add_child(_make_section_header("ACTION KEYBINDINGS"))
+	# Section 2: Keybindings (Borderless clean rows + subtle hairlines)
+	content.add_child(_make_section_header("KEYBINDINGS"))
 
-	var bindings_list := VBoxContainer.new()
-	bindings_list.add_theme_constant_override("separation", 6)
-	content.add_child(bindings_list)
-
-	for action in GameSettings.REMAP_ACTIONS:
-		var row_panel := PanelContainer.new()
-		row_panel.add_theme_stylebox_override(
-			"panel",
-			TimberUITheme.make_panel_style(Color(0.09, 0.13, 0.10, 0.65), Color(0.28, 0.38, 0.28, 0.35), 1, 5, 12, 6)
-		)
-		bindings_list.add_child(row_panel)
-
+	var actions: Array[String] = GameSettings.REMAP_ACTIONS
+	for i in range(actions.size()):
+		var action := actions[i]
 		var row := HBoxContainer.new()
+		row.custom_minimum_size = Vector2(0, 36)
 		row.add_theme_constant_override("separation", 12)
-		row_panel.add_child(row)
+		content.add_child(row)
 
 		var action_lbl := Label.new()
 		action_lbl.text = str(GameSettings.ACTION_LABELS.get(action, action))
 		action_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		action_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		action_lbl.add_theme_color_override("font_color", TimberUITheme.TEXT_IVORY)
 		row.add_child(action_lbl)
 
 		var bind_btn := Button.new()
-		bind_btn.custom_minimum_size = Vector2(260, 36)
+		bind_btn.custom_minimum_size = Vector2(216, 31)
+		bind_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		bind_btn.text = GameSettings.get_action_key_label(action)
 		bind_btn.pressed.connect(_on_bind_button_pressed.bind(action))
 		row.add_child(bind_btn)
 
 		_binding_buttons[action] = bind_btn
+		if i < actions.size() - 1:
+			content.add_child(TimberUITheme.make_hairline_divider(0.09))
 
-	root_vbox.add_child(HSeparator.new())
+	root_vbox.add_child(TimberUITheme.make_hairline_divider(0.20))
 
-	# --- Bottom Bar ---
+	# --- Bottom Action Row ---
 	var bottom := HBoxContainer.new()
 	bottom.add_theme_constant_override("separation", 12)
 	root_vbox.add_child(bottom)
 
 	var reset_btn := Button.new()
 	reset_btn.text = "Reset Defaults"
-	reset_btn.custom_minimum_size = Vector2(165, 42)
+	reset_btn.custom_minimum_size = Vector2(148, 38)
 	reset_btn.pressed.connect(_on_reset_pressed)
 	bottom.add_child(reset_btn)
 
@@ -174,7 +172,7 @@ func _build_ui() -> void:
 
 	var back_btn := Button.new()
 	back_btn.text = "Back"
-	back_btn.custom_minimum_size = Vector2(140, 42)
+	back_btn.custom_minimum_size = Vector2(128, 38)
 	TimberUITheme.style_primary_button(back_btn)
 	back_btn.pressed.connect(_on_back_pressed)
 	bottom.add_child(back_btn)
@@ -185,15 +183,15 @@ func _build_ui() -> void:
 func _make_section_header(text: String) -> Label:
 	var lbl := Label.new()
 	lbl.text = text
-	lbl.add_theme_font_size_override("font_size", 14)
+	lbl.add_theme_font_size_override("font_size", 12)
 	lbl.add_theme_color_override("font_color", TimberUITheme.ACCENT_AMBER)
 	return lbl
 
 
 func _make_slider_row(label_text: String, min_v: float, max_v: float, step_v: float) -> Dictionary:
 	var row := HBoxContainer.new()
-	row.custom_minimum_size = Vector2(0, 38)
-	row.add_theme_constant_override("separation", 14)
+	row.custom_minimum_size = Vector2(0, 36)
+	row.add_theme_constant_override("separation", 12)
 
 	var lbl := Label.new()
 	lbl.text = label_text
@@ -205,14 +203,15 @@ func _make_slider_row(label_text: String, min_v: float, max_v: float, step_v: fl
 	slider.min_value = min_v
 	slider.max_value = max_v
 	slider.step = step_v
-	slider.custom_minimum_size = Vector2(220, 24)
+	slider.custom_minimum_size = Vector2(164, 22)
 	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(slider)
 
 	var val_lbl := Label.new()
-	val_lbl.custom_minimum_size = Vector2(64, 0)
+	val_lbl.custom_minimum_size = Vector2(48, 0)
 	val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	val_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	val_lbl.add_theme_font_size_override("font_size", 14)
 	val_lbl.add_theme_color_override("font_color", TimberUITheme.ACCENT_AMBER)
 	row.add_child(val_lbl)
 
@@ -243,9 +242,9 @@ func _refresh_binding_buttons() -> void:
 	for action in _binding_buttons.keys():
 		var btn: Button = _binding_buttons[action]
 		if action == _capturing_action:
-			btn.text = "Press key or mouse button... (ESC cancels)"
+			btn.text = "Press key / button..."
 			btn.add_theme_stylebox_override("normal", TimberUITheme.make_accent_button_style(true))
-			btn.add_theme_color_override("font_color", Color(1.0, 0.96, 0.84, 1.0))
+			btn.add_theme_color_override("font_color", Color(1.0, 0.96, 0.86, 1.0))
 		else:
 			btn.text = GameSettings.get_action_key_label(action)
 			btn.remove_theme_stylebox_override("normal")
@@ -281,7 +280,7 @@ func _on_bind_button_pressed(action: String) -> void:
 	_refresh_binding_buttons()
 	if _status_label:
 		var action_name := str(GameSettings.ACTION_LABELS.get(action, action))
-		_status_label.text = "Listening for '%s'... Press any key or mouse button (ESC cancels)." % action_name
+		_status_label.text = "Listening for '%s' (ESC cancels)" % action_name
 		_status_label.add_theme_color_override("font_color", TimberUITheme.ACCENT_AMBER)
 
 
@@ -311,7 +310,6 @@ func _input(event: InputEvent) -> void:
 		var mb := event as InputEventMouseButton
 		if not mb.pressed:
 			return
-		# Ignore mouse wheel scrolls
 		if mb.button_index in [
 			MOUSE_BUTTON_WHEEL_UP,
 			MOUSE_BUTTON_WHEEL_DOWN,
@@ -333,7 +331,7 @@ func _finish_capture(action: String) -> void:
 	if _status_label:
 		var action_name := str(GameSettings.ACTION_LABELS.get(action, action))
 		var key_lbl := GameSettings.get_action_key_label(action)
-		_status_label.text = "Bound '%s' to [%s]." % [action_name, key_lbl]
+		_status_label.text = "Bound '%s' → %s" % [action_name, key_lbl]
 		_status_label.add_theme_color_override("font_color", TimberUITheme.STEALTH_GREEN)
 	if AudioManager:
 		AudioManager.play_2d("ui_click", -5.0, 1.08)
@@ -344,7 +342,7 @@ func _on_reset_pressed() -> void:
 	GameSettings.reset_controls_to_default()
 	_sync_from_settings()
 	if _status_label:
-		_status_label.text = "All controls restored to wilderness defaults."
+		_status_label.text = "Defaults restored"
 		_status_label.add_theme_color_override("font_color", TimberUITheme.STEALTH_GREEN)
 
 

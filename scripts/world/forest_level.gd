@@ -15,21 +15,113 @@ const DEER_SCENE_PATH := "res://scenes/wildlife/deer.tscn"
 const PLAYER_SCENE_PATH := "res://scenes/player/player.tscn"
 const HUD_SCENE_PATH := "res://scenes/ui/hunt_hud.tscn"
 const PAUSE_SCENE_PATH := "res://scenes/ui/pause_menu.tscn"
+const LODGE_SCENE_PATH := "res://scenes/world/hunting_lodge.tscn"
 
 const TARGET_PINES: int = 240
 const TARGET_OAKS: int = 75
 const TARGET_BOULDERS: int = 65
 const TARGET_LOGS: int = 28
 const TARGET_FERNS: int = 320
-const TARGET_GRASS_TUFTS: int = 4500
+const TARGET_GRASS_TUFTS: int = 7500
 const TARGET_TWIGS: int = 85
 
-const PLAYER_SPAWN_XZ := Vector2(0.0, 48.0)
+const LODGE_POS_XZ := Vector2(12.0, 52.0)
+const LODGE_YAW_DEG: float = 22.0
+const LODGE_EXCLUSION_RADIUS: float = 13.5
+
+const PLAYER_SPAWN_XZ := Vector2(3.5, 46.0)
+const PLAYER_SPAWN_YAW_DEG: float = 12.0
+
+const TIME_OF_DAY_PRESETS: Array[Dictionary] = [
+	{
+		"name": "Golden Hour",
+		"sun_rot": Vector3(-23.0, -36.0, 0.0),
+		"sun_color": Color(1.0, 0.86, 0.66),
+		"sun_energy": 1.85,
+		"sky_top": Color(0.22, 0.42, 0.68),
+		"sky_horizon": Color(0.88, 0.70, 0.48),
+		"ground_bottom": Color(0.13, 0.16, 0.12),
+		"ground_horizon": Color(0.56, 0.49, 0.37),
+		"ambient_energy": 0.92,
+		"ambient_sky_contrib": 0.72,
+		"exposure": 1.06,
+		"fog_color": Color(0.80, 0.73, 0.59),
+		"fog_density": 0.0017,
+		"vol_albedo": Color(0.96, 0.87, 0.74),
+		"vol_density": 0.0045,
+		"vol_emission": Color(0.12, 0.09, 0.06),
+		"vol_emission_energy": 0.22,
+		"lantern_mult": 0.90,
+	},
+	{
+		"name": "Twilight Dusk",
+		"sun_rot": Vector3(-7.0, -54.0, 0.0),
+		"sun_color": Color(1.0, 0.54, 0.34),
+		"sun_energy": 0.76,
+		"sky_top": Color(0.08, 0.13, 0.28),
+		"sky_horizon": Color(0.82, 0.42, 0.28),
+		"ground_bottom": Color(0.06, 0.08, 0.10),
+		"ground_horizon": Color(0.32, 0.24, 0.25),
+		"ambient_energy": 0.58,
+		"ambient_sky_contrib": 0.68,
+		"exposure": 1.12,
+		"fog_color": Color(0.42, 0.32, 0.38),
+		"fog_density": 0.0024,
+		"vol_albedo": Color(0.58, 0.46, 0.48),
+		"vol_density": 0.0062,
+		"vol_emission": Color(0.08, 0.06, 0.09),
+		"vol_emission_energy": 0.26,
+		"lantern_mult": 1.95,
+	},
+	{
+		"name": "Dawn Mist",
+		"sun_rot": Vector3(-11.5, 56.0, 0.0),
+		"sun_color": Color(1.0, 0.79, 0.64),
+		"sun_energy": 1.22,
+		"sky_top": Color(0.19, 0.32, 0.50),
+		"sky_horizon": Color(0.92, 0.69, 0.58),
+		"ground_bottom": Color(0.11, 0.14, 0.14),
+		"ground_horizon": Color(0.55, 0.50, 0.47),
+		"ambient_energy": 0.80,
+		"ambient_sky_contrib": 0.74,
+		"exposure": 1.05,
+		"fog_color": Color(0.78, 0.74, 0.72),
+		"fog_density": 0.0031,
+		"vol_albedo": Color(0.90, 0.86, 0.84),
+		"vol_density": 0.0086,
+		"vol_emission": Color(0.14, 0.12, 0.11),
+		"vol_emission_energy": 0.28,
+		"lantern_mult": 1.55,
+	},
+	{
+		"name": "High Morning",
+		"sun_rot": Vector3(-46.0, 26.0, 0.0),
+		"sun_color": Color(1.0, 0.96, 0.88),
+		"sun_energy": 2.15,
+		"sky_top": Color(0.18, 0.46, 0.82),
+		"sky_horizon": Color(0.76, 0.85, 0.92),
+		"ground_bottom": Color(0.14, 0.18, 0.13),
+		"ground_horizon": Color(0.54, 0.58, 0.50),
+		"ambient_energy": 1.05,
+		"ambient_sky_contrib": 0.76,
+		"exposure": 1.02,
+		"fog_color": Color(0.76, 0.83, 0.88),
+		"fog_density": 0.0012,
+		"vol_albedo": Color(0.92, 0.95, 0.98),
+		"vol_density": 0.0026,
+		"vol_emission": Color(0.08, 0.09, 0.10),
+		"vol_emission_energy": 0.14,
+		"lantern_mult": 0.45,
+	},
+]
 
 var terrain_builder: TerrainBuilder
 var world_env: WorldEnvironment
 var sun: DirectionalLight3D
 
+var _sky_mat: ProceduralSkyMaterial = null
+var _lodge: HuntingLodge = null
+var _wildlife_root: Node3D = null
 var _player: Node3D = null
 var _hunt_hud: Node = null
 var _pause_menu: Node = null
@@ -39,6 +131,8 @@ var _last_shot_summary: String = ""
 var _alert_toast_cooldown: float = 0.0
 var _hud_aim_ratio: float = 0.0
 var _wind_time: float = 0.0
+var _time_of_day_index: int = 0
+var _is_sleeping: bool = false
 
 var _scalable_foliage_multimeshes: Array[Dictionary] = [] # [{mm: MultiMesh, max_count: int}]
 
@@ -46,11 +140,21 @@ var _scalable_foliage_multimeshes: Array[Dictionary] = [] # [{mm: MultiMesh, max
 func _ready() -> void:
 	_setup_atmosphere()
 	_build_terrain_and_creek()
+	_spawn_hunting_lodge()
 	_populate_forest_ecology()
 	_place_twig_hazards()
 	_spawn_deer_herds()
 	_spawn_pollen_particles()
 	_spawn_player_and_ui()
+	_apply_time_of_day(_time_of_day_index)
+
+	if _lodge != null:
+		var initial_bow_id := "recurve"
+		if _player != null and _player.has_method("get_hud_state"):
+			var st: Variant = _player.call("get_hud_state")
+			if st is Dictionary and (st as Dictionary).has("equipped_bow_id"):
+				initial_bow_id = str((st as Dictionary)["equipped_bow_id"])
+		_lodge.sync_equipped_bow(initial_bow_id)
 
 	if GameSettings:
 		GameSettings.apply_graphics(world_env, sun)
@@ -63,13 +167,6 @@ func _ready() -> void:
 
 	if _hunt_hud and _hunt_hud.has_method("update_hunt_stats"):
 		_hunt_hud.call("update_hunt_stats", _harvested_count, _deer_list.size(), "")
-	if _hunt_hud and _hunt_hud.has_method("show_toast"):
-		_hunt_hud.call(
-			"show_toast",
-			"Timberline Valley — White-tailed deer spotted across the sunlit meadow ahead.",
-			Color(0.92, 0.72, 0.35),
-			4.6
-		)
 
 
 func _exit_tree() -> void:
@@ -108,6 +205,7 @@ func _process(delta: float) -> void:
 						var sw: Variant = d.get("sway_offset", Vector2.ZERO)
 						if sw is Vector2:
 							d["sway_spread"] = clampf((sw as Vector2).length() / 0.022, 0.0, 1.0)
+					d["time_of_day"] = _get_time_of_day_name()
 					_hunt_hud.call("update_from_player", d)
 
 
@@ -118,18 +216,18 @@ func _setup_atmosphere() -> void:
 		world_env.name = "WorldEnvironment"
 		add_child(world_env)
 
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.22, 0.42, 0.68)
-	sky_mat.sky_horizon_color = Color(0.88, 0.70, 0.48)
-	sky_mat.sky_curve = 0.14
-	sky_mat.ground_bottom_color = Color(0.13, 0.16, 0.12)
-	sky_mat.ground_horizon_color = Color(0.56, 0.49, 0.37)
-	sky_mat.ground_curve = 0.04
-	sky_mat.sun_angle_max = 26.0
-	sky_mat.sun_curve = 0.08
+	_sky_mat = ProceduralSkyMaterial.new()
+	_sky_mat.sky_top_color = Color(0.22, 0.42, 0.68)
+	_sky_mat.sky_horizon_color = Color(0.88, 0.70, 0.48)
+	_sky_mat.sky_curve = 0.14
+	_sky_mat.ground_bottom_color = Color(0.13, 0.16, 0.12)
+	_sky_mat.ground_horizon_color = Color(0.56, 0.49, 0.37)
+	_sky_mat.ground_curve = 0.04
+	_sky_mat.sun_angle_max = 26.0
+	_sky_mat.sun_curve = 0.08
 
 	var sky := Sky.new()
-	sky.sky_material = sky_mat
+	sky.sky_material = _sky_mat
 
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
@@ -190,6 +288,119 @@ func _build_terrain_and_creek() -> void:
 
 	var creek_water := terrain_builder.build_creek_water_node()
 	add_child(creek_water)
+
+
+func _spawn_hunting_lodge() -> void:
+	var lodge_inst: HuntingLodge = null
+	if ResourceLoader.exists(LODGE_SCENE_PATH):
+		var packed := load(LODGE_SCENE_PATH) as PackedScene
+		if packed != null:
+			lodge_inst = packed.instantiate() as HuntingLodge
+	if lodge_inst == null:
+		lodge_inst = HuntingLodge.new()
+
+	_lodge = lodge_inst
+	_lodge.name = "HuntingLodge"
+	var terrace_y := terrain_builder.get_height_at(LODGE_POS_XZ.x, LODGE_POS_XZ.y)
+	_lodge.position = Vector3(LODGE_POS_XZ.x, terrace_y, LODGE_POS_XZ.y)
+	_lodge.rotation_degrees = Vector3(0.0, LODGE_YAW_DEG, 0.0)
+	add_child(_lodge)
+
+	if not _lodge.sleep_requested.is_connected(_on_lodge_sleep_requested):
+		_lodge.sleep_requested.connect(_on_lodge_sleep_requested)
+	if not _lodge.bow_equipped_from_rack.is_connected(_on_bow_equipped_from_rack):
+		_lodge.bow_equipped_from_rack.connect(_on_bow_equipped_from_rack)
+
+
+func _get_time_of_day_name() -> String:
+	var idx := posmod(_time_of_day_index, TIME_OF_DAY_PRESETS.size())
+	return str(TIME_OF_DAY_PRESETS[idx]["name"])
+
+
+func _get_next_time_of_day_name() -> String:
+	var idx := posmod(_time_of_day_index + 1, TIME_OF_DAY_PRESETS.size())
+	return str(TIME_OF_DAY_PRESETS[idx]["name"])
+
+
+func _apply_time_of_day(index: int) -> void:
+	var idx := posmod(index, TIME_OF_DAY_PRESETS.size())
+	_time_of_day_index = idx
+	var preset: Dictionary = TIME_OF_DAY_PRESETS[idx]
+
+	if sun != null:
+		sun.rotation_degrees = preset["sun_rot"]
+		sun.light_color = preset["sun_color"]
+		sun.light_energy = float(preset["sun_energy"])
+
+	if _sky_mat != null:
+		_sky_mat.sky_top_color = preset["sky_top"]
+		_sky_mat.sky_horizon_color = preset["sky_horizon"]
+		_sky_mat.ground_bottom_color = preset["ground_bottom"]
+		_sky_mat.ground_horizon_color = preset["ground_horizon"]
+
+	if world_env != null and world_env.environment != null:
+		var env := world_env.environment
+		env.ambient_light_energy = float(preset["ambient_energy"])
+		env.ambient_light_sky_contribution = float(preset["ambient_sky_contrib"])
+		env.tonemap_exposure = float(preset["exposure"])
+		env.fog_light_color = preset["fog_color"]
+		env.fog_density = float(preset["fog_density"])
+		env.volumetric_fog_albedo = preset["vol_albedo"]
+		env.volumetric_fog_density = float(preset["vol_density"])
+		env.volumetric_fog_emission = preset["vol_emission"]
+		env.volumetric_fog_emission_energy = float(preset["vol_emission_energy"])
+
+	if _lodge != null:
+		_lodge.set_lantern_intensity(float(preset["lantern_mult"]))
+		_lodge.set_next_time_label(_get_next_time_of_day_name())
+
+
+func _on_lodge_sleep_requested() -> void:
+	if _is_sleeping:
+		return
+	_is_sleeping = true
+	var next_time_name := _get_next_time_of_day_name()
+	if _hunt_hud != null and _hunt_hud.has_method("play_sleep_transition"):
+		_hunt_hud.call("play_sleep_transition", next_time_name, Callable(self, "_apply_sleep_advance"))
+	else:
+		_apply_sleep_advance()
+
+
+func _apply_sleep_advance() -> void:
+	_is_sleeping = false
+	_apply_time_of_day(_time_of_day_index + 1)
+
+	# Refill player quiver
+	if _player != null and is_instance_valid(_player):
+		if _player.has_method("refill_quiver"):
+			_player.call("refill_quiver")
+		elif _player.get("bow_controller") != null:
+			var bc: Object = _player.get("bow_controller")
+			if bc.has_method("refill_quiver"):
+				bc.call("refill_quiver")
+			else:
+				bc.set("arrows_in_quiver", BowController.MAX_ARROWS)
+
+	# Refresh deer herds across fresh grazing locations
+	_harvested_count = 0
+	_last_shot_summary = ""
+	_spawn_deer_herds()
+
+	if _hunt_hud != null and is_instance_valid(_hunt_hud):
+		if _hunt_hud.has_method("update_hunt_stats"):
+			_hunt_hud.call("update_hunt_stats", _harvested_count, _deer_list.size(), "")
+		if _hunt_hud.has_method("show_toast"):
+			_hunt_hud.call(
+				"show_toast",
+				"%s — Quiver refilled & fresh deer herds spotted across the valley." % _get_time_of_day_name(),
+				Color(0.92, 0.76, 0.42),
+				4.0
+			)
+
+
+func _on_bow_equipped_from_rack(_bow_id: String, bow_name: String) -> void:
+	if _hunt_hud != null and is_instance_valid(_hunt_hud) and _hunt_hud.has_method("show_toast"):
+		_hunt_hud.call("show_toast", "Equipped %s" % bow_name, Color(0.92, 0.76, 0.40), 2.6)
 
 
 func _populate_forest_ecology() -> void:
@@ -292,7 +503,7 @@ func _populate_forest_ecology() -> void:
 		attempts += 1
 		var x := rng.randf_range(-112.0, 112.0)
 		var z := rng.randf_range(-112.0, 112.0)
-		if terrain_builder.is_on_trail(x, z) or Vector2(x, z).distance_to(PLAYER_SPAWN_XZ) < 9.0:
+		if terrain_builder.is_on_trail(x, z) or Vector2(x, z).distance_to(PLAYER_SPAWN_XZ) < 9.0 or Vector2(x, z).distance_to(LODGE_POS_XZ) < LODGE_EXCLUSION_RADIUS:
 			continue
 		var creek_d := terrain_builder.get_creek_distance(x, z)
 		var n := terrain_builder.get_normal_at(x, z)
@@ -329,7 +540,7 @@ func _populate_forest_ecology() -> void:
 			continue
 		if terrain_builder.is_in_meadow(x, z) and rng.randf() < 0.78:
 			continue
-		if Vector2(x, z).distance_to(PLAYER_SPAWN_XZ) < 10.0:
+		if Vector2(x, z).distance_to(PLAYER_SPAWN_XZ) < 10.0 or Vector2(x, z).distance_to(LODGE_POS_XZ) < LODGE_EXCLUSION_RADIUS:
 			continue
 
 		var y := terrain_builder.get_height_at(x, z) - 0.05
@@ -359,6 +570,8 @@ func _populate_forest_ecology() -> void:
 		var x := rng.randf_range(-112.0, 112.0)
 		var z := rng.randf_range(-112.0, 112.0)
 		if terrain_builder.is_in_creek(x, z) or terrain_builder.is_on_trail(x, z):
+			continue
+		if Vector2(x, z).distance_to(LODGE_POS_XZ) < LODGE_EXCLUSION_RADIUS:
 			continue
 		if terrain_builder.is_in_meadow(x, z) and rng.randf() < 0.68:
 			continue
@@ -390,13 +603,15 @@ func _can_place_tree(x: float, z: float, occupied: Array[Vector2], min_spacing: 
 	if terrain_builder.get_creek_distance(x, z) < 5.2:
 		return false
 
-	# Keep dirt hunter trail & player spawn overlook sightline clear!
+	# Keep dirt hunter trail, lodge clearing, & player spawn overlook sightline clear!
 	if terrain_builder.get_trail_distance(x, z) < 3.6:
 		return false
 	if Vector2(x, z).distance_to(PLAYER_SPAWN_XZ) < 9.5:
 		return false
-	# Open scenic viewing window from trailhead (0, 48) north into meadow (0, 8)
-	if z > 4.0 and z < 49.0 and absf(x) < 7.5:
+	if Vector2(x, z).distance_to(LODGE_POS_XZ) < LODGE_EXCLUSION_RADIUS:
+		return false
+	# Open scenic viewing window from trailhead (3.5, 46) & lodge porch north into meadow
+	if z > 4.0 and z < 49.0 and x > -7.5 and x < 11.5:
 		return false
 
 	# Avoid overlapping tree trunks
@@ -409,7 +624,7 @@ func _can_place_tree(x: float, z: float, occupied: Array[Vector2], min_spacing: 
 
 
 func _spawn_wind_grass(parent: Node3D, rng: RandomNumberGenerator) -> void:
-	var grass_mesh := _build_grass_tuft_mesh()
+	var grass_mesh := _create_grass_mesh()
 	var grass_mat := _create_wind_grass_material()
 	grass_mesh.surface_set_material(0, grass_mat)
 
@@ -424,11 +639,11 @@ func _spawn_wind_grass(parent: Node3D, rng: RandomNumberGenerator) -> void:
 	var attempts := 0
 	while xforms.size() < TARGET_GRASS_TUFTS and attempts < TARGET_GRASS_TUFTS * 6:
 		attempts += 1
-		# Denser lush grass around meadow, trail edges & mid-valley where the player hunts
+		# Denser lush grass around sunlit meadow, trail edges & mid-valley where the player hunts
 		var x: float
 		var z: float
-		if rng.randf() < 0.62:
-			x = rng.randf_range(-56.0, 56.0)
+		if rng.randf() < 0.72:
+			x = rng.randf_range(-58.0, 58.0)
 			z = rng.randf_range(-62.0, 56.0)
 		else:
 			x = rng.randf_range(-108.0, 108.0)
@@ -436,26 +651,31 @@ func _spawn_wind_grass(parent: Node3D, rng: RandomNumberGenerator) -> void:
 
 		if terrain_builder.is_in_creek(x, z) or terrain_builder.is_on_trail(x, z):
 			continue
+		# Keep cabin footprint & immediate porch apron free of grass poking through boards
+		if Vector2(x, z).distance_to(LODGE_POS_XZ) < 9.4:
+			continue
 		var n := terrain_builder.get_normal_at(x, z)
 		if n.y < 0.80:
 			continue
 
-		var y := terrain_builder.get_height_at(x, z) - 0.03
+		var y := terrain_builder.get_height_at(x, z) - 0.025
 		var meadow_w := terrain_builder.get_meadow_weight(x, z)
-		var sc_xz := rng.randf_range(0.75, 1.35)
-		var sc_y := rng.randf_range(0.65, 1.35) * lerpf(0.85, 1.22, meadow_w)
+		var sc_xz := rng.randf_range(0.82, 1.38)
+		var sc_y := rng.randf_range(0.82, 1.16) * lerpf(0.86, 1.12, meadow_w)
 		var yaw := rng.randf() * TAU
 		var basis := _basis_aligned_to_normal(n, yaw).scaled(Vector3(sc_xz, sc_y, sc_xz))
 		xforms.append(Transform3D(basis, Vector3(x, y, z)))
 
-		# Natural sunlit meadow golden-olive vs deeper forest shade green
-		var shade := rng.randf_range(0.84, 1.14)
-		var meadow_col := Color(0.46, 0.49, 0.21) * shade
-		var forest_col := Color(0.24, 0.33, 0.15) * shade
-		var dry_tint := Color(0.56, 0.46, 0.24) * shade
-		var c := forest_col.lerp(meadow_col, meadow_w)
-		if rng.randf() < 0.18:
-			c = c.lerp(dry_tint, 0.55)
+		# Richer natural sage / sunlit olive / warm dry-tip wild meadow palette
+		var shade := rng.randf_range(0.85, 1.15)
+		var meadow_olive := Color(0.39, 0.45, 0.21) * shade
+		var meadow_sage := Color(0.31, 0.41, 0.22) * shade
+		var forest_moss := Color(0.22, 0.32, 0.16) * shade
+		var golden_dry := Color(0.55, 0.47, 0.24) * shade
+		var meadow_mix := meadow_olive.lerp(meadow_sage, rng.randf() * 0.55)
+		var c := forest_moss.lerp(meadow_mix, meadow_w)
+		if rng.randf() < 0.22:
+			c = c.lerp(golden_dry, rng.randf_range(0.35, 0.65))
 		colors.append(c)
 
 	var count := xforms.size()
@@ -498,7 +718,7 @@ func _place_twig_hazards() -> void:
 		var z := rng.randf_range(-88.0, 56.0)
 		if terrain_builder.is_in_creek(x, z):
 			continue
-		if Vector2(x, z).distance_to(PLAYER_SPAWN_XZ) < 6.5:
+		if Vector2(x, z).distance_to(PLAYER_SPAWN_XZ) < 6.5 or Vector2(x, z).distance_to(LODGE_POS_XZ) < LODGE_EXCLUSION_RADIUS:
 			continue
 		# Twigs are most common under trees & along woodland edges, sparser in open grass
 		if terrain_builder.is_in_meadow(x, z) and rng.randf() < 0.72:
@@ -517,29 +737,66 @@ func _spawn_single_twig(parent: Node3D, x: float, z: float, yaw: float, node_nam
 
 
 func _spawn_deer_herds() -> void:
-	var wildlife_root := Node3D.new()
-	wildlife_root.name = "WildlifeHerds"
-	add_child(wildlife_root)
+	if _wildlife_root == null or not is_instance_valid(_wildlife_root):
+		_wildlife_root = Node3D.new()
+		_wildlife_root.name = "WildlifeHerds"
+		add_child(_wildlife_root)
+	else:
+		for child in _wildlife_root.get_children():
+			child.queue_free()
 
 	var deer_scene: PackedScene = null
 	if ResourceLoader.exists(DEER_SCENE_PATH):
 		deer_scene = load(DEER_SCENE_PATH) as PackedScene
 
-	# 8 Deer (3 Stags, 5 Does) in 3 natural herds, 48..92m from player spawn (0, 48).
-	# Herd 1 grazes in the sunlit central meadow, clearly visible from the trailhead ridge!
-	var herd_specs := [
-		# Herd 1: Sunlit Central Meadow (visible straight north from spawn!)
-		{"pos": Vector2(-5.5, -14.0), "stag": true,  "herd": 1, "yaw": 0.9},
-		{"pos": Vector2(5.5, -4.5),   "stag": false, "herd": 1, "yaw": -1.2},
-		{"pos": Vector2(-12.5, -21.0),"stag": false, "herd": 1, "yaw": 0.4},
-		# Herd 2: West Creek Crossing
-		{"pos": Vector2(-34.0, -30.0),"stag": true,  "herd": 2, "yaw": -0.6},
-		{"pos": Vector2(-41.0, -24.0),"stag": false, "herd": 2, "yaw": 1.1},
-		{"pos": Vector2(-28.0, -39.0),"stag": false, "herd": 2, "yaw": 2.2},
-		# Herd 3: Sunlit East Pine Glade
-		{"pos": Vector2(36.0, -7.0),  "stag": true,  "herd": 3, "yaw": -2.1},
-		{"pos": Vector2(43.0, -14.5), "stag": false, "herd": 3, "yaw": -1.4},
+	# 8 Deer (3 Stags, 5 Does) in 3 natural herds, shifting across fresh grazing lanes each Time of Day!
+	var herd_layouts := [
+		# Phase 0: Golden Hour — Sunlit Central Meadow, West Creek, East Pine Glade
+		[
+			{"pos": Vector2(-5.5, -14.0), "stag": true,  "herd": 1, "yaw": 0.9},
+			{"pos": Vector2(5.5, -4.5),   "stag": false, "herd": 1, "yaw": -1.2},
+			{"pos": Vector2(-12.5, -21.0),"stag": false, "herd": 1, "yaw": 0.4},
+			{"pos": Vector2(-34.0, -30.0),"stag": true,  "herd": 2, "yaw": -0.6},
+			{"pos": Vector2(-41.0, -24.0),"stag": false, "herd": 2, "yaw": 1.1},
+			{"pos": Vector2(-28.0, -39.0),"stag": false, "herd": 2, "yaw": 2.2},
+			{"pos": Vector2(36.0, -7.0),  "stag": true,  "herd": 3, "yaw": -2.1},
+			{"pos": Vector2(43.0, -14.5), "stag": false, "herd": 3, "yaw": -1.4},
+		],
+		# Phase 1: Twilight Dusk — Evening meadow graze & creek watering holes
+		[
+			{"pos": Vector2(2.5, -18.0),  "stag": true,  "herd": 1, "yaw": -0.7},
+			{"pos": Vector2(-8.0, -11.5), "stag": false, "herd": 1, "yaw": 1.4},
+			{"pos": Vector2(11.0, -23.0), "stag": false, "herd": 1, "yaw": -1.9},
+			{"pos": Vector2(-24.0, -41.0),"stag": true,  "herd": 2, "yaw": 0.5},
+			{"pos": Vector2(-32.0, -45.0),"stag": false, "herd": 2, "yaw": 1.8},
+			{"pos": Vector2(-18.0, -49.0),"stag": false, "herd": 2, "yaw": -0.9},
+			{"pos": Vector2(29.0, -26.0), "stag": true,  "herd": 3, "yaw": 2.4},
+			{"pos": Vector2(38.5, -21.0), "stag": false, "herd": 3, "yaw": -2.6},
+		],
+		# Phase 2: Dawn Mist — Misty creek crossing & north meadow edge
+		[
+			{"pos": Vector2(-11.0, -26.0),"stag": true,  "herd": 1, "yaw": 0.3},
+			{"pos": Vector2(-2.0, -31.0), "stag": false, "herd": 1, "yaw": -0.8},
+			{"pos": Vector2(7.5, -27.5),  "stag": false, "herd": 1, "yaw": 1.9},
+			{"pos": Vector2(-42.0, -18.0),"stag": true,  "herd": 2, "yaw": -1.1},
+			{"pos": Vector2(-36.5, -12.0),"stag": false, "herd": 2, "yaw": 0.7},
+			{"pos": Vector2(-47.0, -25.0),"stag": false, "herd": 2, "yaw": 2.1},
+			{"pos": Vector2(26.0, -2.0),  "stag": true,  "herd": 3, "yaw": -1.8},
+			{"pos": Vector2(34.0, -11.0), "stag": false, "herd": 3, "yaw": 1.2},
+		],
+		# Phase 3: High Morning — Shaded woodland borders & sunlit central clearing
+		[
+			{"pos": Vector2(-16.0, -8.5), "stag": true,  "herd": 1, "yaw": -0.4},
+			{"pos": Vector2(-8.5, -19.5), "stag": false, "herd": 1, "yaw": 1.1},
+			{"pos": Vector2(12.0, -12.0), "stag": false, "herd": 1, "yaw": -2.2},
+			{"pos": Vector2(-29.0, -34.0),"stag": true,  "herd": 2, "yaw": 0.9},
+			{"pos": Vector2(-38.0, -38.0),"stag": false, "herd": 2, "yaw": -1.5},
+			{"pos": Vector2(-22.0, -28.0),"stag": false, "herd": 2, "yaw": 2.5},
+			{"pos": Vector2(40.0, -19.0), "stag": true,  "herd": 3, "yaw": -2.5},
+			{"pos": Vector2(32.5, -28.5), "stag": false, "herd": 3, "yaw": 0.6},
+		],
 	]
+	var herd_specs: Array = herd_layouts[posmod(_time_of_day_index, herd_layouts.size())]
 
 	_deer_list.clear()
 	for i in range(herd_specs.size()):
@@ -559,7 +816,7 @@ func _spawn_deer_herds() -> void:
 		var spawn_pos := Vector3(p2.x, ground_y + 0.05, p2.y)
 		deer.home_position = spawn_pos
 
-		wildlife_root.add_child(deer)
+		_wildlife_root.add_child(deer)
 		deer.global_position = spawn_pos
 		deer.rotation.y = float(spec["yaw"])
 
@@ -611,10 +868,11 @@ func _spawn_player_and_ui() -> void:
 		if player_scene != null:
 			_player = player_scene.instantiate() as Node3D
 			if _player != null:
+				# Set initial yaw before add_child so PlayerController._ready() captures it into _yaw
+				_player.rotation.y = deg_to_rad(PLAYER_SPAWN_YAW_DEG)
 				add_child(_player)
 				var spawn_y := terrain_builder.get_height_at(PLAYER_SPAWN_XZ.x, PLAYER_SPAWN_XZ.y)
 				_player.global_position = Vector3(PLAYER_SPAWN_XZ.x, spawn_y + 0.18, PLAYER_SPAWN_XZ.y)
-				_player.rotation.y = 0.0 # Faces north (-Z) overlooking the sunlit meadow
 
 	if ResourceLoader.exists(HUD_SCENE_PATH):
 		var hud_scene := load(HUD_SCENE_PATH) as PackedScene
@@ -914,33 +1172,72 @@ func _build_fallback_fern_parts() -> Array[Dictionary]:
 
 
 func _build_grass_tuft_mesh() -> ArrayMesh:
+	return _create_grass_mesh()
+
+
+func _create_grass_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	# 3 intersecting tapered grass blades per tuft (UV.y = 0 at root, 1 at tip for wind sway)
-	for b in range(3):
-		var a := float(b) * PI / 3.0 + 0.25
-		var off := Vector3(cos(a + 1.5), 0.0, sin(a + 1.5)) * 0.05
-		var side := Vector3(cos(a), 0.0, sin(a)) * 0.075
-		var h := 0.46 + float(b % 2) * 0.11
 
-		var bl := off - side
-		var br := off + side
-		var ml := off * 1.2 - side * 0.55 + Vector3(0.0, h * 0.52, 0.0)
-		var mr := off * 1.2 + side * 0.55 + Vector3(0.0, h * 0.52, 0.0)
-		var tip := off * 1.6 + Vector3(0.0, h, 0.0)
+	# Lush 7-blade curved meadow grass tuft (varied 0.18..0.34m heights, 3 curved segments per blade,
+	# radiating organically outward so the meadow reads soft, verdant, and natural instead of spiky)
+	const BLADE_SPECS := [
+		{"ang": 0.12, "rad": 0.025, "h": 0.34, "w": 0.026, "arch": 0.15},
+		{"ang": 1.04, "rad": 0.068, "h": 0.27, "w": 0.024, "arch": 0.19},
+		{"ang": 1.92, "rad": 0.048, "h": 0.31, "w": 0.025, "arch": 0.16},
+		{"ang": 2.86, "rad": 0.082, "h": 0.22, "w": 0.022, "arch": 0.21},
+		{"ang": 3.74, "rad": 0.056, "h": 0.29, "w": 0.024, "arch": 0.17},
+		{"ang": 4.68, "rad": 0.075, "h": 0.18, "w": 0.021, "arch": 0.22},
+		{"ang": 5.56, "rad": 0.042, "h": 0.25, "w": 0.023, "arch": 0.18},
+	]
 
-		st.set_normal(Vector3.UP)
-		st.set_uv(Vector2(0.0, 0.0)); st.add_vertex(bl)
-		st.set_uv(Vector2(1.0, 0.0)); st.add_vertex(br)
-		st.set_uv(Vector2(1.0, 0.52)); st.add_vertex(mr)
+	for spec in BLADE_SPECS:
+		var ang: float = float(spec["ang"])
+		var rad: float = float(spec["rad"])
+		var h: float = float(spec["h"])
+		var w: float = float(spec["w"])
+		var arch: float = float(spec["arch"])
 
-		st.set_uv(Vector2(0.0, 0.0)); st.add_vertex(bl)
-		st.set_uv(Vector2(1.0, 0.52)); st.add_vertex(mr)
-		st.set_uv(Vector2(0.0, 0.52)); st.add_vertex(ml)
+		var out_dir := Vector3(cos(ang), 0.0, sin(ang))
+		var side_dir := Vector3(-out_dir.z, 0.0, out_dir.x)
+		var base_c := out_dir * rad
 
-		st.set_uv(Vector2(0.0, 0.52)); st.add_vertex(ml)
-		st.set_uv(Vector2(1.0, 0.52)); st.add_vertex(mr)
-		st.set_uv(Vector2(0.5, 1.0)); st.add_vertex(tip)
+		# 3 arched cross-sections + graceful drooping tip (UV.y = 0 at root -> 1 at tip)
+		var c0 := base_c
+		var c1 := base_c + out_dir * (arch * 0.22) + Vector3(0.0, h * 0.36, 0.0)
+		var c2 := base_c + out_dir * (arch * 0.62) + Vector3(0.0, h * 0.74, 0.0)
+		var tip := base_c + out_dir * arch + Vector3(0.0, h * 0.96, 0.0)
+
+		var w0 := side_dir * w
+		var w1 := side_dir * (w * 0.76)
+		var w2 := side_dir * (w * 0.42)
+
+		var n0 := (Vector3.UP + out_dir * 0.18).normalized()
+		var n1 := (Vector3.UP + out_dir * 0.35).normalized()
+		var n2 := (Vector3.UP + out_dir * 0.55).normalized()
+
+		# Lower quad (0 -> 1)
+		st.set_normal(n0); st.set_uv(Vector2(0.0, 0.0));  st.add_vertex(c0 - w0)
+		st.set_normal(n0); st.set_uv(Vector2(1.0, 0.0));  st.add_vertex(c0 + w0)
+		st.set_normal(n1); st.set_uv(Vector2(1.0, 0.36)); st.add_vertex(c1 + w1)
+
+		st.set_normal(n0); st.set_uv(Vector2(0.0, 0.0));  st.add_vertex(c0 - w0)
+		st.set_normal(n1); st.set_uv(Vector2(1.0, 0.36)); st.add_vertex(c1 + w1)
+		st.set_normal(n1); st.set_uv(Vector2(0.0, 0.36)); st.add_vertex(c1 - w1)
+
+		# Mid quad (1 -> 2)
+		st.set_normal(n1); st.set_uv(Vector2(0.0, 0.36)); st.add_vertex(c1 - w1)
+		st.set_normal(n1); st.set_uv(Vector2(1.0, 0.36)); st.add_vertex(c1 + w1)
+		st.set_normal(n2); st.set_uv(Vector2(1.0, 0.74)); st.add_vertex(c2 + w2)
+
+		st.set_normal(n1); st.set_uv(Vector2(0.0, 0.36)); st.add_vertex(c1 - w1)
+		st.set_normal(n2); st.set_uv(Vector2(1.0, 0.74)); st.add_vertex(c2 + w2)
+		st.set_normal(n2); st.set_uv(Vector2(0.0, 0.74)); st.add_vertex(c2 - w2)
+
+		# Arched tip triangle (2 -> tip)
+		st.set_normal(n2); st.set_uv(Vector2(0.0, 0.74)); st.add_vertex(c2 - w2)
+		st.set_normal(n2); st.set_uv(Vector2(1.0, 0.74)); st.add_vertex(c2 + w2)
+		st.set_normal(Vector3.UP); st.set_uv(Vector2(0.5, 1.0)); st.add_vertex(tip)
 
 	return st.commit()
 
@@ -958,20 +1255,24 @@ void vertex() {
 	v_tint = COLOR.rgb;
 	v_height_t = UV.y;
 	vec3 world_origin = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-	float gust = sin(TIME * 1.7 + world_origin.x * 0.24 + world_origin.z * 0.19) * 0.65
-		+ sin(TIME * 3.1 + world_origin.x * 0.55 - world_origin.z * 0.42) * 0.35;
+	float wave = sin(TIME * 1.45 + world_origin.x * 0.20 + world_origin.z * 0.16) * 0.65
+		+ sin(TIME * 2.85 + world_origin.x * 0.48 - world_origin.z * 0.38) * 0.35;
 	float bend = UV.y * UV.y;
-	VERTEX.x += gust * 0.11 * bend;
-	VERTEX.z += gust * 0.07 * bend;
+	VERTEX.x += wave * 0.075 * bend;
+	VERTEX.z += wave * 0.048 * bend;
+	VERTEX.y -= abs(wave) * 0.014 * bend;
 }
 
 void fragment() {
-	vec3 root_col = v_tint * 0.48;
-	vec3 tip_col = v_tint * 1.18 + vec3(0.05, 0.04, 0.0);
-	ALBEDO = mix(root_col, tip_col, v_height_t);
-	ROUGHNESS = 0.86;
-	SPECULAR = 0.18;
-	BACKLIGHT = vec3(0.24, 0.28, 0.10);
+	vec3 root_col = v_tint * 0.46;
+	vec3 mid_col = v_tint * 1.04;
+	vec3 golden_tip = mix(v_tint * 1.24, vec3(0.60, 0.53, 0.25), 0.32);
+	vec3 col = mix(root_col, mid_col, smoothstep(0.0, 0.55, v_height_t));
+	col = mix(col, golden_tip, smoothstep(0.55, 1.0, v_height_t));
+	ALBEDO = col;
+	ROUGHNESS = 0.84;
+	SPECULAR = 0.16;
+	BACKLIGHT = vec3(0.28, 0.31, 0.13);
 }
 """
 	var mat := ShaderMaterial.new()

@@ -12,9 +12,14 @@ const MEADOW_CENTER := Vector2(0.0, -25.0)
 const MEADOW_RADIUS_X: float = 34.0
 const MEADOW_RADIUS_Z: float = 27.0
 
+const LODGE_CENTER := Vector2(12.0, 52.0)
+const LODGE_TERRACE_FLAT_RADIUS: float = 8.5
+const LODGE_TERRACE_BLEND_RADIUS: float = 16.0
+
 var _macro_noise: FastNoiseLite
 var _detail_noise: FastNoiseLite
 var _ridge_noise: FastNoiseLite
+var _lodge_terrace_y: float = 0.0
 
 
 func _init() -> void:
@@ -41,6 +46,8 @@ func _init() -> void:
 	_ridge_noise.fractal_type = FastNoiseLite.FRACTAL_RIDGED
 	_ridge_noise.fractal_octaves = 3
 
+	_lodge_terrace_y = _get_raw_valley_height(LODGE_CENTER.x, LODGE_CENTER.y)
+
 
 func get_creek_z_at_x(x: float) -> float:
 	return -34.0 + sin(x * 0.032) * 14.0 + cos(x * 0.017 + 0.8) * 6.5
@@ -61,20 +68,52 @@ func get_trail_x_at_z(z: float) -> float:
 	return sin(dz * 0.065) * 4.5 + sin(dz * 0.14) * 1.4
 
 
+func get_lodge_distance(x: float, z: float) -> float:
+	return Vector2(x, z).distance_to(LODGE_CENTER)
+
+
+func get_lodge_terrace_height() -> float:
+	return _lodge_terrace_y
+
+
+func _segment_distance_2d(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab := b - a
+	var len_sq := ab.length_squared()
+	if len_sq < 0.0001:
+		return p.distance_to(a)
+	var t := clampf((p - a).dot(ab) / len_sq, 0.0, 1.0)
+	return p.distance_to(a + ab * t)
+
+
+func get_lodge_spur_distance(x: float, z: float) -> float:
+	# Smooth dirt footpath branching from the main hunting trail past the trailhead
+	# overlook (3.5, 46.0) right up to the lodge front porch steps (~9.64, 46.16)
+	var p := Vector2(x, z)
+	var p0 := Vector2(get_trail_x_at_z(45.5), 45.5)
+	var p1 := Vector2(4.2, 45.8)
+	var p2 := Vector2(9.64, 46.16)
+	var d01 := _segment_distance_2d(p, p0, p1)
+	var d12 := _segment_distance_2d(p, p1, p2)
+	return minf(d01, d12)
+
+
 func get_trail_distance(x: float, z: float) -> float:
-	if z < -26.0 or z > 60.0:
-		return 999.0
-	var tx := get_trail_x_at_z(z)
-	var dz := z - 48.0
-	var slope := 0.065 * 4.5 * cos(dz * 0.065) + 0.14 * 1.4 * cos(dz * 0.14)
-	var perp := absf(x - tx) / sqrt(1.0 + slope * slope)
-	# Soft fade at north & south ends of the trail
-	var end_fade := 0.0
-	if z < -20.0:
-		end_fade = (-20.0 - z) * 0.7
-	elif z > 54.0:
-		end_fade = (z - 54.0) * 0.7
-	return perp + end_fade
+	var main_dist := 999.0
+	if z >= -26.0 and z <= 60.0:
+		var tx := get_trail_x_at_z(z)
+		var dz := z - 48.0
+		var slope := 0.065 * 4.5 * cos(dz * 0.065) + 0.14 * 1.4 * cos(dz * 0.14)
+		var perp := absf(x - tx) / sqrt(1.0 + slope * slope)
+		# Soft fade at north & south ends of the trail
+		var end_fade := 0.0
+		if z < -20.0:
+			end_fade = (-20.0 - z) * 0.7
+		elif z > 54.0:
+			end_fade = (z - 54.0) * 0.7
+		main_dist = perp + end_fade
+
+	var spur_dist := get_lodge_spur_distance(x, z)
+	return minf(main_dist, spur_dist)
 
 
 func get_meadow_weight(x: float, z: float) -> float:
@@ -97,7 +136,7 @@ func is_in_meadow(x: float, z: float) -> bool:
 	return get_meadow_weight(x, z) > 0.45 and not is_in_creek(x, z)
 
 
-func _get_base_valley_height(x: float, z: float) -> float:
+func _get_raw_valley_height(x: float, z: float) -> float:
 	# Gentle rolling base relief
 	var macro := _macro_noise.get_noise_2d(x, z) * 3.4
 	var detail := _detail_noise.get_noise_2d(x, z) * 0.65
@@ -126,6 +165,18 @@ func _get_base_valley_height(x: float, z: float) -> float:
 	return base + perimeter_height
 
 
+func _get_base_valley_height(x: float, z: float) -> float:
+	var h := _get_raw_valley_height(x, z)
+
+	# Carve a level terrace centered at (12.0, 52.0) for the Hunting Lodge
+	var lodge_d := get_lodge_distance(x, z)
+	if lodge_d < LODGE_TERRACE_BLEND_RADIUS:
+		var terrace_w := 1.0 - smoothstep(LODGE_TERRACE_FLAT_RADIUS, LODGE_TERRACE_BLEND_RADIUS, lodge_d)
+		h = lerpf(h, _lodge_terrace_y, terrace_w)
+
+	return h
+
+
 func get_creek_water_y_at_x(x: float) -> float:
 	var cz := get_creek_z_at_x(x)
 	var base_y := _get_base_valley_height(x, cz)
@@ -142,11 +193,12 @@ func get_height_at(x: float, z: float) -> float:
 		var bed_dip := bank_t * bank_t * 1.18
 		h -= bed_dip
 
-	# Subtle worn depression along the dirt hunter trail
+	# Subtle worn depression along the dirt hunter trail (suppressed on lodge terrace so steps stay flush)
 	var trail_d := get_trail_distance(x, z)
 	if trail_d < 3.2:
 		var trail_t := 1.0 - smoothstep(0.6, 2.8, trail_d)
-		h -= trail_t * 0.09
+		var terrace_guard := smoothstep(7.2, 10.5, get_lodge_distance(x, z))
+		h -= trail_t * 0.09 * terrace_guard
 
 	return h
 
@@ -165,10 +217,15 @@ func _compute_biome_color(x: float, z: float, normal: Vector3) -> Color:
 	var creek_d := get_creek_distance(x, z)
 	var trail_d := get_trail_distance(x, z)
 	var meadow_w := get_meadow_weight(x, z)
+	var lodge_d := get_lodge_distance(x, z)
 
+	var lodge_yard_w := (1.0 - smoothstep(5.4, 8.6, lodge_d)) * 0.72
 	var dirt_w := maxf(
-		1.0 - smoothstep(1.2, 2.6, trail_d),
-		1.0 - smoothstep(2.4, 5.4, creek_d)
+		maxf(
+			1.0 - smoothstep(1.2, 2.6, trail_d),
+			1.0 - smoothstep(2.4, 5.4, creek_d)
+		),
+		lodge_yard_w
 	)
 	var rock_w := smoothstep(0.18, 0.48, 1.0 - clampf(normal.y, 0.0, 1.0))
 	var grass_w := meadow_w * (1.0 - dirt_w * 0.85) * (1.0 - rock_w * 0.7)
